@@ -11,14 +11,34 @@ export default [
         ...globals.browser,
         ...globals.webextensions,
         BM: 'readonly',
-        BMAnalyzer: 'readonly'
+        BMAnalyzer: 'readonly',
+        BM_CONST: 'readonly',
+        BM_RULES: 'readonly',
+        BMPinyin: 'readonly',
+        BMPopupDnd: 'readonly',
+        BMPopupModals: 'readonly',
+        BMSearchEngine: 'readonly',
+        UI: 'readonly'
       }
     },
     rules: {
+      'no-undef': 'error',
+      'no-dupe-keys': 'error',
       'no-unused-vars': ['warn', { args: 'none', caughtErrors: 'none', varsIgnorePattern: '^_' }],
       'no-console': 'off',
       'no-empty': ['warn', { allowEmptyCatch: true }],
       'no-constant-condition': ['error', { checkLoops: false }]
+    }
+  },
+  {
+    files: ['js/background.js'],
+    languageOptions: {
+      globals: {
+        ...globals.serviceworker,
+        ...globals.webextensions,
+        BM_CONST: 'readonly',
+        BM_RULES: 'readonly'
+      }
     }
   },
   {

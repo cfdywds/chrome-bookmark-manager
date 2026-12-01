@@ -11,7 +11,7 @@
  * 2) 新标签页入口在 open() 之前、且在手势同步栈内写回路径（不 await）；
  * 3) 打开失败时以标签页打开管理界面，并锁定代码里的路径与 manifest 不漂移。
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -104,5 +104,33 @@ describe('兜底入口（不经过侧边栏）', () => {
     const narrow = newtabCss.slice(newtabCss.indexOf('@media (max-width: 560px)'));
     expect(narrow).toContain('.nt-panel-btn .nt-panel-label');
     expect(narrow).toContain('display: none');
+  });
+
+  it('点击 #ntOpenInTab 传入事件对象时不会拼出 [object PointerEvent]', () => {
+    const create = vi.fn().mockResolvedValue({});
+    const open = vi.fn();
+    const fn = new Function(
+      'chrome',
+      'window',
+      'PANEL_PATH',
+      `${openTabBody}\nreturn openManagerTab;`
+    )(
+      {
+        runtime: { getURL: path => 'chrome-extension://ext-id/' + path },
+        tabs: { create }
+      },
+      { open },
+      'popup.html'
+    );
+
+    fn({ type: 'click', isTrusted: true });
+    expect(create).toHaveBeenCalledWith({ url: 'chrome-extension://ext-id/popup.html' });
+
+    fn('#hidden');
+    expect(create).toHaveBeenCalledWith({ url: 'chrome-extension://ext-id/popup.html#hidden' });
+
+    fn();
+    expect(create).toHaveBeenCalledTimes(3);
+    expect(create).toHaveBeenLastCalledWith({ url: 'chrome-extension://ext-id/popup.html' });
   });
 });

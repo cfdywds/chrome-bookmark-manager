@@ -306,6 +306,27 @@ describe('发布版本校验', () => {
     expect(check.status).toBe(0);
     expect(check.stdout).toContain('历史远端 tag 异常，不阻止更高版本发布');
   });
+
+  it('工作区存在未提交改动或未跟踪文件时拒绝发布并保留工作区', () => {
+    const root = createFixture();
+    writeVersions(root, '1.0.0');
+    git(root, ['add', '-A']);
+    git(root, ['commit', '-m', 'initial']);
+    git(root, ['tag', '-a', 'v1.0.0', '-m', 'v1.0.0', 'HEAD']);
+
+    writeFileSync(join(root, 'scratch.txt'), 'untracked change\n');
+    const result = runRelease(root, ['1.1.0', '--yes']);
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('工作区存在未提交改动');
+    expect(execFileSync('git', ['tag', '--list'], { cwd: root, encoding: 'utf8' }).trim()).toBe('v1.0.0');
+  });
+
+  it('发布脚本只暂存版本清单文件而不使用 git add -A', () => {
+    const scriptText = readFileSync(releaseSource, 'utf8');
+    expect(scriptText).toContain("git(['add', 'manifest.json', 'package.json', 'package-lock.json'])");
+    expect(scriptText).not.toContain("git(['add', '-A'])");
+  });
 });
 
 describe('跨设备分发文档', () => {

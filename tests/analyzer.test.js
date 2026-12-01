@@ -340,7 +340,7 @@ describe('分析引擎', () => {
     const previousBM = globalThis.BM;
     const previousAnalyzer = globalThis.BMAnalyzer;
     const previousSetTimeout = globalThis.setTimeout;
-    let yields = 0;
+    const previousPerfNow = globalThis.performance.now; let yields = 0; let fakeNow = 0; globalThis.performance.now = () => fakeNow;
     const children = Array.from({ length: 251 }, (_, index) => ({
       id: String(index), title: '书签 ' + index, url: 'https://example.com/team/' + index, parentId: 'root'
     }));
@@ -355,7 +355,7 @@ describe('分析引擎', () => {
       loadHiddenIds: vi.fn(),
       getDomainGroups: () => ({}),
       getBookmarkMetadata: vi.fn((url, title) => ({
-        host: 'example.com', domain: 'example.com', key: url, route: 'team',
+        host: ((fakeNow += 0.1), 'example.com'), domain: 'example.com', key: url, route: 'team',
         category: '未分类', sensitive: [], searchText: (url + ' ' + title).toLowerCase()
       })),
       getTags: () => ({}),
@@ -375,7 +375,59 @@ describe('分析引擎', () => {
       restoreGlobal('chrome', previousChrome);
       restoreGlobal('BM', previousBM);
       restoreGlobal('BMAnalyzer', previousAnalyzer);
-      restoreGlobal('setTimeout', previousSetTimeout);
+      globalThis.performance.now = previousPerfNow; restoreGlobal('setTimeout', previousSetTimeout);
+    }
+  });
+
+  it('light 模式跳过分类与敏感检测及同步拼音计算，同时保留列表/标签/文件夹计数', async () => {
+    const previousWindow = globalThis.window;
+    const previousChrome = globalThis.chrome;
+    const previousBM = globalThis.BM;
+    const previousAnalyzer = globalThis.BMAnalyzer;
+    const getBookmarkMetadata = vi.fn(url => ({ host: new URL(url).hostname, domain: 'example.com', key: url.toLowerCase(), route: '/', category: '开发', sensitive: [], searchText: url.toLowerCase() }));
+    const getBookmarkLightMetadata = vi.fn(url => ({ host: new URL(url).hostname, key: url.toLowerCase() }));
+    const toPinyinKeywords = vi.fn(() => ['cs']);
+    globalThis.window = globalThis;
+    globalThis.chrome = {
+      bookmarks: {
+        getTree: vi.fn().mockResolvedValue([{
+          id: 'root',
+          children: [{
+            id: 'bar',
+            title: '书签栏',
+            children: [
+              { id: 'v1', title: '测试一', url: 'https://example.com/1', parentId: 'bar' },
+              { id: 'h1', title: '隐藏一', url: 'https://example.com/2', parentId: 'bar' }
+            ]
+          }]
+        }])
+      }
+    };
+    globalThis.BM = {
+      loadDomainGroups: vi.fn(), loadTags: vi.fn(), loadFixedTags: vi.fn(),
+      loadTagRules: vi.fn(), loadHiddenIds: vi.fn(),
+      getBookmarkMetadata, getBookmarkLightMetadata, toPinyinKeywords,
+      urlKey: url => url.toLowerCase(),
+      getTags: () => ({ v1: ['工作'], h1: ['工作'] }),
+      isHidden: id => id === 'h1',
+      FALLBACK_TAG: '其他'
+    };
+    try {
+      new Function(analyzerCode)();
+      const lightRes = await globalThis.BMAnalyzer.analyze({ light: true });
+      expect(getBookmarkMetadata).not.toHaveBeenCalled();
+      expect(toPinyinKeywords).not.toHaveBeenCalled();
+      expect(getBookmarkLightMetadata).toHaveBeenCalledTimes(2);
+      expect(lightRes.total).toBe(2);
+      expect(lightRes.itemById.get('v1').host).toBe('example.com');
+      expect(lightRes.tagStats).toEqual({ 工作: 1 });
+      expect(lightRes.tagView.hiddenItemCount).toBe(1);
+      expect(lightRes.folderTree.roots[0].visibleCount).toBe(1); const fullRes = await globalThis.BMAnalyzer.analyze(); expect(fullRes.itemById.get('v1').searchTitle).toBe('测试一 cs'); expect(fullRes.itemById.get('v1').searchUrl).toBe('https://example.com/1 example.com'); expect(fullRes.itemById.get('v1').searchHay).toBe('测试一 cs https://example.com/1 example.com 工作');
+    } finally {
+      restoreGlobal('window', previousWindow);
+      restoreGlobal('chrome', previousChrome);
+      restoreGlobal('BM', previousBM);
+      restoreGlobal('BMAnalyzer', previousAnalyzer);
     }
   });
 });

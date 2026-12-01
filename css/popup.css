@@ -837,6 +837,8 @@ mark {
   border-radius: var(--radius-sm);
   transition: background 0.12s;
   position: relative;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 66px;
 }
 .row:hover {
   background: var(--bg);

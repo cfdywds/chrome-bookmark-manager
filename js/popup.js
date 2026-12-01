@@ -813,20 +813,33 @@ function renderOverview() {
         : `
     <div class="empty-state"><span class="emoji">${ICON('tag')}</span><div class="title">还没有标签</div></div>`
     }`;
-  // 首页大搜索框联动顶部搜索
+  // 首页大搜索框联动顶部搜索：迁移输入到顶部常驻搜索框，避免 #content 重建销毁大搜索框导致丢字丢焦点
   const hero = $('#heroSearch');
   if (hero)
     hero.addEventListener('input', () => {
-      const q = hero.value.trim();
+      const raw = hero.value;
+      const q = raw.trim();
+      const topInput = $('#searchInput');
       if (!q) {
         clearSearch();
         return;
       }
-      $('#searchInput').value = q;
+      if (topInput) {
+        topInput.value = raw;
+        topInput.focus();
+        try {
+          topInput.setSelectionRange(raw.length, raw.length);
+        } catch (e) {
+          /* ignore */
+        }
+      }
       SEARCH = q.toLowerCase();
       $('#searchClear').classList.remove('hidden');
       syncSearchScopeVisibility();
-      renderSearch();
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        if (DATA && SEARCH) renderSearch();
+      }, 120);
     });
   hero &&
     hero.addEventListener('keydown', e => {
@@ -1033,10 +1046,22 @@ function renderFolders(container) {
   );
   if (FOLDER_SEARCH) {
     const q = FOLDER_SEARCH.toLowerCase();
-    // 搜索同时过滤子文件夹（按名称）与书签（按标题/URL/host/标签），
-    // 否则只搜书签时，输文件夹名会"看起来无效"。
-    folders = folders.filter(f => (f.title || '').toLowerCase().includes(q));
+    // 搜索同时过滤子文件夹（按名称/拼音）与书签（按标题/URL/host/标签/拼音），
+    // 否则只搜书签时，输文件夹名或简拼会"看起来无效"。
+    folders = folders.filter(f => {
+      const py =
+        typeof BM !== 'undefined' && BM.toPinyinKeywords
+          ? BM.toPinyinKeywords(f.title || '').join(' ')
+          : '';
+      return ((f.title || '') + (py ? ' ' + py : '')).toLowerCase().includes(q);
+    });
     bookmarks = bookmarks.filter(it => {
+      const py =
+        it.pinyin !== undefined
+          ? it.pinyin
+          : typeof BM !== 'undefined' && BM.toPinyinKeywords
+            ? BM.toPinyinKeywords(it.title || '').join(' ')
+            : '';
       const hay = (
         (it.title || '') +
         ' ' +
@@ -1044,7 +1069,8 @@ function renderFolders(container) {
         ' ' +
         (it.host || '') +
         ' ' +
-        (it.tags || []).join(' ')
+        (it.tags || []).join(' ') +
+        (py ? ' ' + py : '')
       ).toLowerCase();
       return hay.includes(q);
     });
@@ -1270,16 +1296,46 @@ function filterTree(query) {
   });
 }
 
+function isDescendantFolder(folderById, ancestorId, targetId) {
+  if (!folderById || !ancestorId || !targetId) return false;
+  const rootId = String(ancestorId);
+  let current = folderById.get(String(targetId));
+  const seen = new Set();
+  while (current && !seen.has(String(current.id))) {
+    if (String(current.id) === rootId) return true;
+    seen.add(String(current.id));
+    current = current.parentId ? folderById.get(String(current.parentId)) : null;
+  }
+  return false;
+}
+
 async function movePickedBookmarks(targetId) {
   const ids = treePickerIds.slice();
-  const n = ids.length;
   closeTreeOverlay();
-  if (!n || !targetId) return;
+  if (!ids.length || !targetId) return;
+  const folderById = DATA && DATA.folderTree && DATA.folderTree.folderById;
+  const movableIds = [];
+  let skippedLoops = 0;
+  for (const id of ids) {
+    if (folderById && folderById.has(String(id)) && isDescendantFolder(folderById, id, targetId)) {
+      skippedLoops++;
+      continue;
+    }
+    movableIds.push(id);
+  }
+  if (!movableIds.length) {
+    toast('不能将文件夹移动到自身或其子文件夹下', 'warn');
+    return;
+  }
   try {
-    for (const id of ids) {
+    for (const id of movableIds) {
       await chrome.bookmarks.move(id, { parentId: targetId });
     }
-    toast('已移动 ' + n + ' 个书签 ✓', 'ok');
+    toast(
+      `已移动 ${movableIds.length} 项 ✓` +
+        (skippedLoops ? `（已跳过 ${skippedLoops} 个环形目标文件夹）` : ''),
+      skippedLoops ? 'warn' : 'ok'
+    );
     refresh();
   } catch (e) {
     toast('移动失败：' + (e.message || e), 'danger');
@@ -1680,8 +1736,46 @@ let healthRunning = false;
 let healthProgress = { current: 0, total: 0 };
 let healthSuspiciousLimit = 40;
 
+async function ensureHealthProbePermission() {
+  if (
+    typeof chrome === 'undefined' ||
+    !chrome.permissions ||
+    typeof chrome.permissions.contains !== 'function'
+  ) {
+    return true;
+  }
+  const origins = ['https://*/*', 'http://*/*'];
+  try {
+    if (await chrome.permissions.contains({ origins })) return true;
+  } catch (e) {
+    return false;
+  }
+  const choice = await confirmDialog({
+    title: '启用精准死链体检？',
+    message:
+      '授予扩展访问网站状态的权限后，体检可直接读取跨域 HTTP 404 / 410 状态码；<br>若暂不授权，仍可做连通性探测（受同源保护站点无法判断 404）。',
+    confirmText: '授权并精准体检',
+    thirdText: '仅连通性体检',
+    danger: false
+  });
+  if (!choice) return null; // 用户取消体检
+  if (choice === true && typeof chrome.permissions.request === 'function') {
+    try {
+      const granted = await chrome.permissions.request({ origins });
+      if (!granted) toast('未授予网站访问权限，本次仅作连通性体检', 'info');
+      return granted;
+    } catch (e) {
+      toast('权限申请未完成，本次仅作连通性体检', 'info');
+      return false;
+    }
+  }
+  return false;
+}
+
 async function startHealthCheck() {
   if (healthRunning || !DATA || !DATA.items) return;
+  const perm = await ensureHealthProbePermission();
+  if (perm === null) return;
   healthRunning = true;
   healthProgress = { current: 0, total: DATA.items.length };
   renderCleanBody();
@@ -1704,8 +1798,7 @@ async function startHealthCheck() {
     }
   } finally {
     healthRunning = false;
-    if (currentTab === 'organize' && ORG_VIEW === 'clean') renderOrganize();
-    else renderClean();
+    renderClean();
   }
 }
 
@@ -1766,12 +1859,16 @@ function renderHealth(container) {
 
   const dead = healthResults.dead || [];
   const suspicious = healthResults.suspicious || [];
+  const opaqueCount = (healthResults.ok || []).filter(item => item && item.opaque).length;
 
   let html = `
     <div class="section-toolbar">
       <span class="sec-title">体检完成</span>
       <button class="btn small ghost" id="btnRestartHealth">${ICON_SM('refresh')} 重新体检</button>
     </div>`;
+  if (opaqueCount) {
+    html += `<div style="font-size: var(--fs-meta); color: var(--muted); padding: 6px 10px; margin-bottom: 10px; background: var(--surface-sub); border-radius: var(--radius-sm);">提示：有 ${opaqueCount} 个站点因未授全站权限受同源保护，仅验证网络连通（未校验 404），可点击「重新体检」授权精准探测。</div>`;
+  }
 
   // 1) 确诊死链
   html += `
@@ -1784,6 +1881,9 @@ function renderHealth(container) {
     html += `<div style="font-size: var(--fs-meta); color: var(--muted); padding: 8px 12px;">没有确诊失效的书签，非常健康 ✓</div>`;
   } else {
     dead.forEach(item => {
+      const openHref = BM.isHttpUrl(item.url)
+        ? escapeHtml(BM.normalizeHttpUrl(item.url).href)
+        : '#';
       html += `
         <div class="row" data-id="${item.id}">
           <div class="meta">
@@ -1791,7 +1891,7 @@ function renderHealth(container) {
             <div class="url">${escapeHtml(item.url)}</div>
           </div>
           <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
-            <a class="btn small ghost" href="${escapeHtml(item.url)}" target="_blank" rel="noopener">打开</a>
+            <a class="btn small ghost" href="${openHref}" target="_blank" rel="noopener">打开</a>
             <button class="btn small danger" data-action="delhealth" data-id="${item.id}" data-type="dead" data-title="${escapeHtml(item.title)}">删除</button>
           </div>
         </div>`;
@@ -1814,6 +1914,9 @@ function renderHealth(container) {
       const proxyBadge = item.isProxyDomain
         ? '<span class="tag info" style="margin-left: 4px;">疑似外网</span>'
         : '';
+      const openHref = BM.isHttpUrl(item.url)
+        ? escapeHtml(BM.normalizeHttpUrl(item.url).href)
+        : '#';
       html += `
         <div class="row" data-id="${item.id}">
           <div class="meta">
@@ -1822,7 +1925,7 @@ function renderHealth(container) {
             <div class="loc" style="color: var(--muted); font-size: var(--fs-meta);">${escapeHtml(item.reason || '网络未连通')}</div>
           </div>
           <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
-            <a class="btn small ghost" href="${escapeHtml(item.url)}" target="_blank" rel="noopener">打开验证</a>
+            <a class="btn small ghost" href="${openHref}" target="_blank" rel="noopener">打开验证</a>
             <button class="btn small danger" data-action="delhealth" data-id="${item.id}" data-type="suspicious" data-title="${escapeHtml(item.title)}">删除</button>
           </div>
         </div>`;
@@ -1991,18 +2094,38 @@ function applySearchScope(item, terms, scope) {
     terms = null;
   }
   const asScope = SEARCH_SCOPE_VALUES.includes(scope) ? scope : 'all';
-  const title = String(it.title || '').toLowerCase();
-  const url = String(it.url || '').toLowerCase();
-  const host = String(it.host || '').toLowerCase();
-  const tagList = (it.tags || []).map(t => String(t).toLowerCase());
   let hay;
-  if (asScope === 'title') hay = title;
-  else if (asScope === 'tag') hay = tagList.join(' ');
-  else if (asScope === 'url') hay = url + ' ' + host;
-  else hay = title + ' ' + url + ' ' + host + ' ' + tagList.join(' ');
+  if (typeof it.searchHay === 'string') {
+    if (asScope === 'title') hay = it.searchTitle || '';
+    else if (asScope === 'tag') hay = it.searchTags || '';
+    else if (asScope === 'url') hay = it.searchUrl || '';
+    else hay = it.searchHay;
+  } else {
+    const title = String(it.title || '').toLowerCase();
+    const url = String(it.url || '').toLowerCase();
+    const host = String(it.host || '').toLowerCase();
+    const tagList = (it.tags || []).map(t => String(t).toLowerCase());
+    const pinyin = String(
+      it.pinyin !== undefined
+        ? it.pinyin
+        : typeof BM !== 'undefined' && BM.toPinyinKeywords
+          ? BM.toPinyinKeywords(it.title || '').join(' ')
+          : typeof BMPinyin !== 'undefined' && BMPinyin.toPinyinKeywords
+            ? BMPinyin.toPinyinKeywords(it.title || '').join(' ')
+            : ''
+    ).toLowerCase();
+    if (asScope === 'title') hay = pinyin ? title + ' ' + pinyin : title;
+    else if (asScope === 'tag') hay = tagList.join(' ');
+    else if (asScope === 'url') hay = url + ' ' + host;
+    else
+      hay = title + ' ' + url + ' ' + host + ' ' + tagList.join(' ') + (pinyin ? ' ' + pinyin : '');
+  }
   if (!terms) return hay;
   const list = Array.isArray(terms) ? terms : [terms];
-  return list.every(t => hay.includes(String(t).toLowerCase()));
+  for (let i = 0; i < list.length; i++) {
+    if (!hay.includes(String(list[i]).toLowerCase())) return false;
+  }
+  return true;
 }
 
 // 切换搜索范围：同步 chip 的 aria-pressed / .active，并立即重渲染结果
@@ -2136,38 +2259,69 @@ function withTimeout(promise, message) {
 }
 
 // ---------- 数据加载 ----------
+let storageMigrated = false;
+let maintenanceRunning = false;
+
+function scheduleBackgroundMaintenance() {
+  if (maintenanceRunning) return;
+  maintenanceRunning = true;
+  void (async () => {
+    try {
+      if (!storageMigrated) {
+        storageMigrated = true;
+        await BM.migrateStorage().catch(e => {
+          console.warn('[书签管家] storage 迁移失败', e);
+        });
+      }
+      const purged = await BM.purgeExpiredTrash().catch(e => {
+        console.warn('[书签管家] 回收站清理失败', e);
+        return 0;
+      });
+      if (purged > 0 && DATA) {
+        const trash = await withTimeout(BM.getTrash(), '读取回收站超时').catch(() => DATA.trash);
+        if (Array.isArray(trash)) {
+          DATA.trash = trash;
+          if (currentTab === 'overview' || currentTab === 'trash') {
+            render(currentTab);
+          }
+        }
+      }
+    } finally {
+      maintenanceRunning = false;
+    }
+  })();
+}
+
 async function runRefresh() {
   tabRenderToken++;
   listRenderLimits = Object.create(null);
+  const panel = content();
+  const prevScrollTop = DATA && panel ? panel.scrollTop : 0;
   try {
     // 只有首屏才铺整页加载态：删除、后台回写等后续刷新保留已有内容，
     // 避免整块清空重建造成的闪白、滚动位置与选中态丢失（删除时体感最明显）。
-    if (!DATA) content().innerHTML = '<div class="loading">正在扫描书签…</div>';
+    if (!DATA) panel.innerHTML = '<div class="loading">正在扫描书签…</div>';
     if (!chrome.bookmarks || typeof chrome.bookmarks.getTree !== 'function') {
       throw new Error('chrome.bookmarks API 不可用，请确认扩展已正确加载并启用');
     }
-    DATA = await withTimeout(BMAnalyzer.analyze(), '扫描书签超时，请点击「重新扫描」重试');
-    // storage 版本迁移钩子（预留 schema 变更）
-    try {
-      await BM.migrateStorage();
-    } catch (e) {
-      console.warn('[书签管家] storage 迁移失败', e);
-    }
-    // 先清理超过 30 天的过期项，再读入回收站（惰性清理，与后台 alarm 双保险）
-    try {
-      await BM.purgeExpiredTrash();
-    } catch (e) {
-      console.warn('[书签管家] 回收站清理失败', e);
-    }
-    // 回收站读不到（后台忙 / 超时）不该拖垮主列表：退化为空列表继续渲染
-    try {
-      DATA.trash = await withTimeout(BM.getTrash(), '读取回收站超时');
-    } catch (e) {
-      console.warn('[书签管家] 读取回收站失败', e);
-      if (!Array.isArray(DATA.trash)) DATA.trash = [];
-    }
+    const [analyzed, trash] = await Promise.all([
+      withTimeout(BMAnalyzer.analyze(), '扫描书签超时，请点击「重新扫描」重试'),
+      withTimeout(BM.getTrash(), '读取回收站超时').catch(e => {
+        console.warn('[书签管家] 读取回收站失败', e);
+        return DATA && Array.isArray(DATA.trash) ? DATA.trash : [];
+      })
+    ]);
+    DATA = analyzed;
+    DATA.trash = Array.isArray(trash) ? trash : [];
     render(currentTab);
     updateBulk();
+    if (prevScrollTop > 0 && panel) {
+      panel.scrollTop = prevScrollTop;
+      requestAnimationFrame(() => {
+        if (content() === panel) panel.scrollTop = prevScrollTop;
+      });
+    }
+    if (typeof scheduleBackgroundMaintenance === 'function') scheduleBackgroundMaintenance();
   } catch (e) {
     console.error('[书签管家] 扫描失败:', e);
     // 已有内容时不要用错误卡覆盖整页，只提示失败；首屏无数据才铺错误卡
@@ -2733,8 +2887,22 @@ async function softDeleteBookmark(id) {
 }
 
 // ---------- 选择 / 批量栏 ----------
+function getSelectedEntries() {
+  const allIds = [];
+  const bookmarkIds = [];
+  const folderIds = [];
+  document.querySelectorAll('#content .sel:checked').forEach(c => {
+    const id = c.dataset && c.dataset.id;
+    if (!id) return;
+    allIds.push(id);
+    if (c.dataset.type === 'folder') folderIds.push(id);
+    else bookmarkIds.push(id);
+  });
+  return { allIds, bookmarkIds, folderIds };
+}
+
 function getSelectedIds() {
-  return [...document.querySelectorAll('#content .sel:checked')].map(c => c.dataset.id);
+  return getSelectedEntries().allIds;
 }
 
 function updateBulk() {
@@ -3090,7 +3258,7 @@ async function init() {
       if (!DATA) return; // 首轮扫描未完成时不要用空数据渲染
       if (SEARCH) renderSearch();
       else render(currentTab);
-    }, 180);
+    }, 120);
   });
   searchClear.addEventListener('click', () => {
     clearSearch();
@@ -3183,11 +3351,7 @@ async function init() {
       } else if (action === 'clean-sub') {
         // 清理 tab 子区块切换
         cleanSub = btn.dataset.sub || 'repeat';
-        if (currentTab === 'organize' && ORG_VIEW === 'clean') {
-          renderOrganize();
-        } else {
-          renderClean();
-        }
+        renderClean();
       } else if (action === 'delhealth') {
         const id = btn.dataset.id;
         if (!id) return;
@@ -3229,8 +3393,7 @@ async function init() {
                 label: '撤销',
                 onClick: async () => {
                   await undoDelete(r.items);
-                  if (currentTab === 'organize' && ORG_VIEW === 'clean') renderOrganize();
-                  else if (currentTab === 'overview' && overviewDetail === 'clean') renderClean();
+                  if (currentTab === 'overview' && overviewDetail === 'clean') renderClean();
                 }
               });
             }
@@ -3246,22 +3409,10 @@ async function init() {
           });
       } else if (action === 'more-suspicious') {
         healthSuspiciousLimit += 50;
-        if (currentTab === 'organize' && ORG_VIEW === 'clean') renderOrganize();
-        else renderClean();
+        renderClean();
       } else if (action === 'all-suspicious') {
         healthSuspiciousLimit = Infinity;
-        if (currentTab === 'organize' && ORG_VIEW === 'clean') renderOrganize();
-        else renderClean();
-      } else if (action === 'delitem') {
-        const id = btn.dataset.id;
-        if (!id) return;
-        softDeleteBookmark(id).then(() => {
-          if (healthResults && Array.isArray(healthResults.dead)) {
-            healthResults.dead = healthResults.dead.filter(x => x.id !== id);
-          }
-          if (currentTab === 'organize' && ORG_VIEW === 'clean') renderOrganize();
-          else if (currentTab === 'overview' && overviewDetail === 'clean') renderClean();
-        });
+        renderClean();
       } else if (action === 'overview-back') {
         overviewDetail = '';
         render('overview');
@@ -3269,8 +3420,16 @@ async function init() {
         const list = btn.dataset.list;
         const step = Math.max(1, Number(btn.dataset.step) || FIRST_LIST_COUNT);
         if (!list) return;
+        const panel = content();
+        const prevTop = panel ? panel.scrollTop : 0;
         listRenderLimits[list] = Math.max(listRenderLimits[list] || 0, step) + step;
         render(currentTab);
+        if (prevTop > 0 && panel) {
+          panel.scrollTop = prevTop;
+          requestAnimationFrame(() => {
+            if (content() === panel) panel.scrollTop = prevTop;
+          });
+        }
       } else if (action === 'filter-tag') {
         // 标签筛选：点标签 chips / 书签行内标签 → 设置筛选并跳转标签页
         openTagFilter(btn.dataset.tag);
@@ -3294,15 +3453,26 @@ async function init() {
       } else if (action === 'migrate-tags') {
         migrateTags();
       } else if (action === 'toggle-hidden') {
-        // 切换书签隐藏状态（从日常视图排除/恢复）。同时带上 URL 键，书签 ID 被
-        // Chrome 重新分配后隐藏仍能跟随网址生效；同时把「点击后应有的状态」显式传下去，
-        // 避免 storage 与界面状态不一致时把「隐藏」执行成「取消隐藏」。
+        // 切换书签隐藏状态（从日常视图排除/恢复）。同时带上 URL 键与同址兄弟 ID，
+        // 避免同址存在重复书签时取消隐藏一条却因另一条残留 ID 在扫描时又写回 bmHiddenUrls。
         const hideItem = getItemById(btn.dataset.id);
         const nextHidden = !(hideItem && hideItem.hidden);
-        BM.toggleHidden(btn.dataset.id, hideItem && hideItem.key, nextHidden)
+        const siblings =
+          (hideItem &&
+            hideItem.key &&
+            DATA &&
+            DATA.itemsByUrlKey &&
+            DATA.itemsByUrlKey.get(hideItem.key)) ||
+          [];
+        const relatedIds = siblings.map(item => item.id);
+        BM.toggleHidden(btn.dataset.id, hideItem && hideItem.key, nextHidden, relatedIds)
           .then(actual => {
+            const finalHidden = typeof actual === 'boolean' ? actual : nextHidden;
             const it = getItemById(btn.dataset.id);
-            if (it) it.hidden = typeof actual === 'boolean' ? actual : nextHidden;
+            if (it) it.hidden = finalHidden;
+            siblings.forEach(item => {
+              item.hidden = finalHidden;
+            });
             refresh();
           })
           .catch(error => {
@@ -3453,10 +3623,6 @@ async function init() {
 
   // 复选框 / 下拉变化（含方案控件）
   content().addEventListener('change', e => {
-    if (e.target.id === 'planPrefix') {
-      PLAN.prefix = e.target.value;
-      return;
-    }
     if (e.target.classList.contains('plan-inc')) {
       const p = findPlanItem(e.target.dataset.id);
       if (p) {
@@ -3481,15 +3647,6 @@ async function init() {
       }
       return;
     }
-    if (e.target.classList.contains('plan-target')) {
-      const p = findPlanItem(e.target.dataset.id);
-      if (p) {
-        p.targetCat = e.target.value;
-        p.included = !!(p.targetCat && p.targetCat !== '未分类');
-        updatePlanSummary();
-      }
-      return;
-    }
     if (e.target.classList.contains('sel')) updateBulk();
   });
 
@@ -3502,28 +3659,95 @@ async function init() {
     }
     openMoveToPicker(ids);
   });
-  $('#bulkDelete')?.addEventListener('click', () => {
-    const ids = [...document.querySelectorAll('#content .sel:checked')].map(c => c.dataset.id);
-    if (!ids.length) return;
-    const isMass = ids.length >= 50; // 危险操作二次确认
-    confirmDialog({
-      title: '删除选中的 ' + ids.length + ' 项？',
+  async function bulkDeleteFolders(validFolderNodes, bookmarkIds, allIds, folderById) {
+    const nestedBookmarkIds = validFolderNodes.flatMap(node => collectFolderBookmarkIds(node));
+    const allBookmarkIds = [...new Set([...bookmarkIds, ...nestedBookmarkIds])];
+    const ok = await confirmDialog({
+      title: '删除选中的 ' + allIds.length + ' 项？',
+      message:
+        `其中 <b>${validFolderNodes.length}</b> 个文件夹结构将直接删除（不可恢复），` +
+        (allBookmarkIds.length
+          ? `共 <b>${allBookmarkIds.length}</b> 个书签将移入 30 天回收站。`
+          : '不包含书签。'),
+      confirmText: '确认删除'
+    });
+    if (!ok) return;
+
+    try {
+      let deletedBookmarks = { n: 0, items: [] };
+      if (allBookmarkIds.length) {
+        deletedBookmarks = await softDelete(allBookmarkIds, '删除书签', {
+          pruneEmptyFolders: false
+        });
+      }
+      // 只删顶层未嵌套在其他被选文件夹下的目录，避免重复 removeTree 报错
+      const topFolders = validFolderNodes.filter(
+        node =>
+          !validFolderNodes.some(
+            other => other.id !== node.id && isDescendantFolder(folderById, other.id, node.id)
+          )
+      );
+      let removedFolders = 0;
+      for (const node of topFolders) {
+        try {
+          await chrome.bookmarks.removeTree(node.id);
+          removedFolders++;
+          if (FOLDER_NAV.folderId === node.id) FOLDER_NAV.folderId = node.parentId || '';
+        } catch (err) {
+          console.warn('[书签管家] 批量删除文件夹失败', node.id, err);
+        }
+      }
+      toast(
+        `已删除 ${removedFolders} 个文件夹` +
+          (deletedBookmarks.n ? `，${deletedBookmarks.n} 个书签已移入回收站` : ''),
+        'ok',
+        deletedBookmarks.n
+          ? { label: '撤销书签', onClick: () => undoDelete(deletedBookmarks.items) }
+          : undefined
+      );
+      return true;
+    } catch (err) {
+      toast('批量删除失败：' + (err.message || err), 'danger');
+      return false;
+    }
+  }
+  async function bulkDeleteBookmarks(bookmarkIds) {
+    const isMass = bookmarkIds.length >= 50; // 危险操作二次确认
+    const ok = await confirmDialog({
+      title: '删除选中的 ' + bookmarkIds.length + ' 项？',
       message:
         (isMass
-          ? `<div class="confirm-warn">⚠️ 你选择了 <b>${ids.length}</b> 项，属于大范围操作，请再次确认无误。</div>`
+          ? `<div class="confirm-warn">⚠️ 你选择了 <b>${bookmarkIds.length}</b> 项，属于大范围操作，请再次确认无误。</div>`
           : '') + '删除后 30 天内可在「回收站」恢复，恢复时优先放回原位置。',
-      confirmText: isMass ? '移入回收站 ' + ids.length + ' 项' : '移入回收站'
-    }).then(ok => {
-      if (!ok) return;
-      softDelete(ids, '删除中').then(r => {
-        if (r.n)
-          toast('已删除 ' + r.n + ' 项', 'ok', {
-            label: '撤销',
-            onClick: () => undoDelete(r.items)
-          });
-        scheduleRefresh();
-      });
+      confirmText: isMass ? '移入回收站 ' + bookmarkIds.length + ' 项' : '移入回收站'
     });
+    if (!ok) return false;
+    const r = await softDelete(bookmarkIds, '删除中');
+    if (r.n) {
+      toast('已删除 ' + r.n + ' 项', 'ok', {
+        label: '撤销',
+        onClick: () => undoDelete(r.items)
+      });
+    }
+    return true;
+  }
+  $('#bulkDelete')?.addEventListener('click', async () => {
+    const { allIds, bookmarkIds, folderIds } = getSelectedEntries();
+    if (!allIds.length) return;
+    const folderById = DATA && DATA.folderTree && DATA.folderTree.folderById;
+    const validFolderNodes = folderIds
+      .map(id => (folderById ? folderById.get(String(id)) : null))
+      .filter(node => node && !node.isSystemRoot);
+
+    if (!validFolderNodes.length && !bookmarkIds.length) {
+      toast('系统文件夹不可删除', 'warn');
+      return;
+    }
+
+    const changed = validFolderNodes.length
+      ? await bulkDeleteFolders(validFolderNodes, bookmarkIds, allIds, folderById)
+      : await bulkDeleteBookmarks(bookmarkIds);
+    if (changed) scheduleRefresh();
   });
   $('#bulkAll')?.addEventListener('click', () => {
     document.querySelectorAll('#content .sel').forEach(c => {
@@ -3842,9 +4066,9 @@ async function init() {
         // 与本页操作收尾的刷新共用合并窗口：同一次删除不再连跑两轮全量扫描
         scheduleRefresh();
       }
-      // 后台水合把远端隐藏状态写入 bmHiddenIds 时，刷新当前视图并失效缓存，
+      // 后台水合或跨页面修改 bmHiddenIds / bmHiddenUrls 时，刷新当前视图并失效缓存，
       // 否则已打开的侧边栏会一直把已同步隐藏的书签当作可见。
-      if (area === 'local' && changes.bmHiddenIds) {
+      if (area === 'local' && (changes.bmHiddenIds || changes.bmHiddenUrls)) {
         try {
           BM.invalidateHiddenIds();
         } catch (e) {
@@ -4227,8 +4451,20 @@ async function saveAdd() {
         return;
       }
       const previousUrl = EDITING.url;
+      const oldKey = BM.urlKey ? BM.urlKey(previousUrl) : '';
+      const hasOtherSameOldUrl = Boolean(
+        oldKey &&
+        DATA &&
+        DATA.itemsByUrlKey &&
+        (DATA.itemsByUrlKey.get(oldKey) || []).some(item => String(item.id) !== String(EDITING.id))
+      );
       await chrome.bookmarks.update(EDITING.id, { title, url: u.href });
-      if (previousUrl !== u.href) await BM.migrateTagSyncUrl(EDITING.id, previousUrl, u.href);
+      if (previousUrl !== u.href) {
+        if (BM.migrateHiddenUrl) {
+          await BM.migrateHiddenUrl(EDITING.id, previousUrl, u.href, hasOtherSameOldUrl);
+        }
+        await BM.migrateTagSyncUrl(EDITING.id, previousUrl, u.href);
+      }
       if (!(await BM.setTags(EDITING.id, tags))) throw new Error('标签保存失败，请重试');
       if (!(await unifySameUrlTags({ id: EDITING.id, url: u.href }, tags)))
         throw new Error('同址标签同步失败，请重试');
@@ -4814,27 +5050,25 @@ async function renameTag(oldName) {
       /* 配置已保留在本地，下次同步重试 */
     }
   }
-  // 2. 改所有书签的标签
+  // 2. 批量改写所有含此标签的书签（单次原子落盘，避免逐条串行写入风暴）
   try {
     await BM.loadTags();
   } catch (e) {
     /* noop */
   }
   const map = BM.getTags() || {};
-  let changed = 0;
-  for (const id of Object.keys(map)) {
+  const changes = {};
+  Object.keys(map).forEach(id => {
     const arr = map[id];
-    if (arr.includes(oldName)) {
-      try {
-        await BM.setTags(
-          id,
-          arr.map(t => (t === oldName ? clean : t))
-        );
-        changed++;
-      } catch (e) {
-        /* ignore */
-      }
+    if (Array.isArray(arr) && arr.includes(oldName)) {
+      const next = [...new Set(arr.map(t => (t === oldName ? clean : t)))];
+      changes[id] = next.length ? next : null;
     }
+  });
+  const changed = Object.keys(changes).length;
+  if (changed && !(await BM.setTagsBatch(changes))) {
+    toast('标签重命名保存失败，请重试', 'danger');
+    return;
   }
   BM.invalidateFixedTags();
   BM.invalidateTags();
@@ -4852,7 +5086,7 @@ async function removeTagFromPool(name) {
     title: '从固定池移除 #' + name + '？',
     message:
       '仅从标签池移除（不再建议/打标）。已有书签上的 #' +
-      name +
+      escapeHtml(name) +
       ' 标签会保留，但被视为「散落标签」，可之后收敛。',
     confirmText: '移除',
     danger: false
@@ -4919,16 +5153,24 @@ function closeTagManager() {
   tagMgrFocus = null;
 }
 
-// 批量打标签：选中书签 → 追加指定标签（去重、限数）
+// 批量打标签：选中书签 → 追加指定标签（去重、限数、同址同步，单次批量写入）
 async function bulkTagSelected() {
-  const sel = getSelectedIds();
-  if (!sel.length) {
-    toast('先在列表里勾选要打标签的书签', 'warn');
+  const { bookmarkIds, folderIds } = getSelectedEntries();
+  if (!bookmarkIds.length) {
+    toast(
+      folderIds.length ? '文件夹不支持打标签，请勾选书签' : '先在列表里勾选要打标签的书签',
+      'warn'
+    );
     return;
   }
   const input = await promptDialog({
     title: '批量打标签',
-    message: '为选中的 ' + sel.length + ' 个书签追加标签（逗号分隔，已存在的不会重复）：',
+    message:
+      '为选中的 ' +
+      bookmarkIds.length +
+      ' 个书签追加标签（逗号分隔，已存在的不会重复）' +
+      (folderIds.length ? `（已自动忽略 ${folderIds.length} 个文件夹）` : '') +
+      '：',
     placeholder: '开发, 工作'
   });
   if (!input) return;
@@ -4944,28 +5186,42 @@ async function bulkTagSelected() {
     /* noop */
   }
   startProgress('批量打标中');
-  let done = 0;
-  let failed = 0;
-  for (const id of sel) {
-    try {
-      const cur = (BM.getTags() || {})[id] || [];
-      const merged = [...new Set([...cur, ...newTags])].slice(0, BM.MAX_TAGS_PER_BOOKMARK || 6);
-      if (!(await BM.setTags(id, merged))) throw new Error('标签保存失败');
-      if (!(await unifySameUrlTags(id, merged))) throw new Error('同址标签同步失败');
-    } catch (e) {
-      failed++;
+  try {
+    const currentMap = BM.getTags() || {};
+    const changes = {};
+    const visited = new Set();
+    for (const id of bookmarkIds) {
+      if (visited.has(id)) continue;
+      const item = getItemById(id) || { id };
+      const siblings = item.url ? getSameUrlSiblings(item) : [item];
+      const lists = siblings.map(s => currentMap[s.id] || []);
+      const union = BM.unionTagLists([...lists, newTags]);
+      const value = union.length ? union : null;
+      siblings.forEach(s => {
+        visited.add(s.id);
+        changes[s.id] = value;
+      });
     }
-    done++;
-    updateProgress(Math.round((done / sel.length) * 100), '打标 ' + done + '/' + sel.length);
+    updateProgress(60, '正在写入标签…');
+    const ok = Object.keys(changes).length ? await BM.setTagsBatch(changes) : true;
+    updateProgress(100, '完成');
+    if (!ok) {
+      toast('批量打标失败，请重试', 'danger');
+      return;
+    }
+    toast(
+      '已为 ' +
+        bookmarkIds.length +
+        ' 个书签追加标签 ✓' +
+        (folderIds.length ? `（已跳过 ${folderIds.length} 个文件夹）` : ''),
+      'ok'
+    );
+    refresh();
+  } catch (e) {
+    toast('批量打标失败：' + (e.message || e), 'danger');
+  } finally {
+    endProgress();
   }
-  endProgress();
-  toast(
-    failed
-      ? '已为 ' + (sel.length - failed) + ' 个书签追加标签，' + failed + ' 个保存失败'
-      : '已为 ' + sel.length + ' 个书签追加标签 ✓',
-    failed ? 'warn' : 'ok'
-  );
-  refresh();
 }
 
 // ---------- 标签收敛：把历史散落标签归并到固定池 + #其他 重新打标 ----------

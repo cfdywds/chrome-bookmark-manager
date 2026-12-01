@@ -1088,4 +1088,12 @@ describe('搜索清除', () => {
     expect(clearSearch).toHaveBeenCalledWith(false);
     expect(switchTab).toHaveBeenCalledWith('organize');
   });
+
+  it('runRefresh 并行执行书签分析与回收站读取，并将非关键维护延后', () => {
+    const src = getFunctionSource('runRefresh');
+    expect(src).toContain('await Promise.all([');
+    expect(src).toContain('BMAnalyzer.analyze()');
+    expect(src).toContain('BM.getTrash()');
+    expect(src).toContain('scheduleBackgroundMaintenance()');
+  });
 });

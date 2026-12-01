@@ -30,7 +30,6 @@
     'org.cn',
     'gov.cn',
     'edu.cn',
-    'com.cn',
     'com.tw',
     'net.tw',
     'org.tw',
@@ -188,18 +187,26 @@
   //  3. 同域多义时用具体子域（mail.qq.com→邮箱 / y.qq.com→音乐 / v.qq.com→视频 / news.qq.com→新闻）
   const CATEGORY_RULES = R.CATEGORY_RULES || [];
 
-  // 分类规则是静态数据，预编译字面量匹配器，避免未命中书签逐个关键词调用 includes。
+  // 分类规则是静态数据，首次调用时才懒编译正则，避免新标签页冷启动期间白耗正则编译时间。
   const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const CATEGORY_MATCHERS = CATEGORY_RULES.map(
-    rule => new RegExp(rule.keys.map(key => escapeRegExp(key.toLowerCase())).join('|'), 'u')
-  );
+  let categoryMatchers = null;
+
+  function getCategoryMatchers() {
+    if (!categoryMatchers) {
+      categoryMatchers = CATEGORY_RULES.map(
+        rule => new RegExp(rule.keys.map(key => escapeRegExp(key.toLowerCase())).join('|'), 'u')
+      );
+    }
+    return categoryMatchers;
+  }
 
   function categorizeWithHay(host, hay, domain) {
     // 域名规则的首个标签优先作为分类名，其余走默认分类规则。
     const dg = matchDomainGroup(host, domain);
     if (dg) return dg;
+    const matchers = getCategoryMatchers();
     for (let i = 0; i < CATEGORY_RULES.length; i++) {
-      if (CATEGORY_MATCHERS[i].test(hay)) return CATEGORY_RULES[i].cat;
+      if (matchers[i].test(hay)) return CATEGORY_RULES[i].cat;
     }
     return '未分类';
   }
@@ -273,9 +280,9 @@
     }
   }
 
-  function isLoginEndpoint(url) {
-    const hostLabels = url.hostname.toLowerCase().split('.');
-    if (hostLabels.some(label => LOGIN_HOST_LABELS.has(label))) return true;
+  function isLoginEndpoint(url, hostLabels) {
+    const labels = hostLabels || url.hostname.toLowerCase().split('.');
+    if (labels.some(label => LOGIN_HOST_LABELS.has(label))) return true;
     return url.pathname
       .split('/')
       .filter(Boolean)
@@ -286,14 +293,17 @@
   }
 
   function hasSensitiveUrlParameter(url) {
-    const values = [url.search.slice(1)];
-    const fragment = url.hash.slice(1);
+    if (!url.search && !url.hash) return false;
+    const values = [];
+    if (url.search) values.push(url.search.slice(1));
+    const fragment = url.hash ? url.hash.slice(1) : '';
     if (fragment) {
       values.push(fragment);
       const queryIndex = fragment.indexOf('?');
       if (queryIndex >= 0) values.push(fragment.slice(queryIndex + 1));
     }
     return values.some(value => {
+      if (!value) return false;
       const params = new URLSearchParams(value);
       for (const [key, paramValue] of params) {
         if (SENSITIVE_PARAM_KEYS.has(key.toLowerCase()) && paramValue) return true;
@@ -302,23 +312,37 @@
     });
   }
 
-  function isFinancialOrWalletService(url, title) {
-    const hostLabels = url.hostname.toLowerCase().split('.');
+  function isFinancialOrWalletService(url, title, hostLabels) {
+    const labels = hostLabels || url.hostname.toLowerCase().split('.');
     return (
-      hostLabels.some(label => FINANCIAL_HOST_LABELS.has(label)) ||
+      labels.some(label => FINANCIAL_HOST_LABELS.has(label)) ||
       FINANCIAL_TITLE_PATTERN.test(title || '')
     );
   }
 
   const SENSITIVE_RULES = [
-    { label: '登录入口', sev: 'high', test: url => isLoginEndpoint(url) },
+    { label: '登录入口', sev: 'high', test: (url, _title, labels) => isLoginEndpoint(url, labels) },
     { label: '含访问凭据参数', sev: 'high', test: url => hasSensitiveUrlParameter(url) },
     {
       label: '金融 / 钱包服务',
       sev: 'high',
-      test: (url, title) => isFinancialOrWalletService(url, title)
+      test: (url, title, labels) => isFinancialOrWalletService(url, title, labels)
     }
   ];
+
+  function detectSensitiveFromParsedUrl(url, title) {
+    if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) return [];
+    const hostLabels = url.hostname.toLowerCase().split('.');
+    const safeTitle = title || '';
+    const hits = [];
+    for (let i = 0; i < SENSITIVE_RULES.length; i++) {
+      const rule = SENSITIVE_RULES[i];
+      if (rule.test(url, safeTitle, hostLabels)) {
+        hits.push({ label: rule.label, sev: rule.sev });
+      }
+    }
+    return hits;
+  }
 
   function detectSensitive(host, rawUrl, title) {
     let url;
@@ -327,11 +351,7 @@
     } catch (e) {
       return [];
     }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return [];
-    return SENSITIVE_RULES.filter(rule => rule.test(url, title || host || '')).map(rule => ({
-      label: rule.label,
-      sev: rule.sev
-    }));
+    return detectSensitiveFromParsedUrl(url, title || host || '');
   }
 
   // ---- 分类体系（供 AI prompt 使用）----
@@ -342,35 +362,57 @@
   // ---- 域名分类名由统一的域名标签规则派生 ----
   // 每条域名规则的第一个标签同时作为概览分类名；其余标签只参与打标。
   let domainGroupsCache = null; // null = 尚未从 storage 加载
+  let domainGroupMatchers = null;
+
+  function buildDomainGroupMatchers(groups) {
+    return Object.entries(groups || {}).flatMap(([rawSignal, category]) => {
+      const signal = String(rawSignal || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^www\./, '');
+      if (!signal || !category) return [];
+      return [{ signal, isDomain: signal.includes('.'), category }];
+    });
+  }
+
+  function computeDomainGroups(rules, fixedTags) {
+    const fixedLowerMap = new Map();
+    for (const poolTag of fixedTags || []) {
+      if (poolTag !== FALLBACK_TAG) {
+        const key = String(poolTag).toLowerCase();
+        if (!fixedLowerMap.has(key)) fixedLowerMap.set(key, poolTag);
+      }
+    }
+    const groups = {};
+    for (const [domain, tags] of Object.entries((rules && rules.domain) || {})) {
+      const list = Array.isArray(tags) ? tags : [];
+      for (let i = 0; i < list.length; i++) {
+        const category = fixedLowerMap.get(String(list[i]).toLowerCase());
+        if (category) {
+          groups[domain] = category;
+          break;
+        }
+      }
+    }
+    return groups;
+  }
 
   async function loadDomainGroups() {
     if (domainGroupsCache) return domainGroupsCache;
     try {
       const [rules, fixedTags] = await Promise.all([loadTagRules(), loadFixedTags()]);
-      domainGroupsCache = Object.fromEntries(
-        Object.entries(rules.domain).flatMap(([domain, tags]) => {
-          // 与实际打标相同：只有固定池内的有效标签才能成为概览分类。
-          const category = (Array.isArray(tags) ? tags : [])
-            .map(tag =>
-              fixedTags.find(
-                poolTag =>
-                  String(poolTag).toLowerCase() === String(tag).toLowerCase() &&
-                  poolTag !== FALLBACK_TAG
-              )
-            )
-            .find(Boolean);
-          return category ? [[domain, category]] : [];
-        })
-      );
+      domainGroupsCache = computeDomainGroups(rules, fixedTags);
     } catch (e) {
       domainGroupsCache = {};
     }
+    domainGroupMatchers = buildDomainGroupMatchers(domainGroupsCache);
     return domainGroupsCache;
   }
 
   // 统一域名规则变更后调用，强制下次重新读取
   function invalidateDomainGroups() {
     domainGroupsCache = null;
+    domainGroupMatchers = null;
   }
 
   // 同步读取（可能尚未加载，返回 null）
@@ -378,13 +420,34 @@
     return domainGroupsCache;
   }
 
+  // 域名边界匹配：含 `.` 的域名信号按完整主机名或子域名匹配，避免短域名（如 t.co）误命中；
+  // 不含 `.` 的品牌关键字保留子串包含匹配。
+  function matchesDomainSignal(host, signal) {
+    const h = normalizeHost(host);
+    const s = String(signal || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^www\./, '');
+    if (!h || !s) return false;
+    if (s.includes('.')) return h === s || h.endsWith('.' + s);
+    return h.includes(s);
+  }
+
   // 域名规则按声明顺序匹配；首个命中的首个有效标签即概览分类。
   function matchDomainGroup(host) {
-    const g = domainGroupsCache;
-    if (!g) return '';
-    const h = (host || '').toLowerCase().replace(/^www\./, '');
-    const matched = Object.entries(g).find(([signal]) => h.includes(String(signal).toLowerCase()));
-    return matched ? matched[1] : '';
+    const matchers =
+      domainGroupMatchers ||
+      (domainGroupsCache && (domainGroupMatchers = buildDomainGroupMatchers(domainGroupsCache)));
+    if (!matchers || !matchers.length) return '';
+    const h = normalizeHost(host);
+    if (!h) return '';
+    for (let i = 0; i < matchers.length; i++) {
+      const { signal, isDomain, category } = matchers[i];
+      if (isDomain ? h === signal || h.endsWith('.' + signal) : h.includes(signal)) {
+        return category;
+      }
+    }
+    return '';
   }
 
   // 同步版全部候选分类：默认 26 类 + 域名规则首个标签（供下拉框使用）
@@ -546,17 +609,21 @@
     return isLegacyDefault ? [...DEFAULT_FIXED_TAGS] : tags;
   }
 
+  function resolveFixedTagsFromRecord(r) {
+    const hasStoredPool = r && Array.isArray(r[FIXED_TAGS_KEY]);
+    const stored = hasStoredPool ? r[FIXED_TAGS_KEY].map(normalizeTag).filter(Boolean) : [];
+    const cfg = hasStoredPool ? upgradeDefaultFixedTags(stored) : [...DEFAULT_FIXED_TAGS];
+    // 用户配置（含「其他」兜底）；未配置用默认池
+    const list = [...new Set(cfg)];
+    if (!list.includes(FALLBACK_TAG)) list.push(FALLBACK_TAG);
+    return list.slice(0, MAX_FIXED_TAGS);
+  }
+
   async function loadFixedTags() {
     if (fixedTagsCache) return fixedTagsCache;
     try {
       const r = await chrome.storage.local.get(FIXED_TAGS_KEY);
-      const hasStoredPool = Array.isArray(r[FIXED_TAGS_KEY]);
-      const stored = hasStoredPool ? r[FIXED_TAGS_KEY].map(normalizeTag).filter(Boolean) : [];
-      const cfg = hasStoredPool ? upgradeDefaultFixedTags(stored) : [...DEFAULT_FIXED_TAGS];
-      // 用户配置（含「其他」兜底）；未配置用默认池
-      fixedTagsCache = [...new Set(cfg)];
-      if (!fixedTagsCache.includes(FALLBACK_TAG)) fixedTagsCache.push(FALLBACK_TAG);
-      fixedTagsCache = fixedTagsCache.slice(0, MAX_FIXED_TAGS);
+      fixedTagsCache = resolveFixedTagsFromRecord(r);
     } catch (e) {
       fixedTagsCache = [...DEFAULT_FIXED_TAGS, FALLBACK_TAG];
     }
@@ -616,6 +683,11 @@
     return mergeLegacyDomainGroups(rules, legacyGroups);
   }
 
+  function resolveTagRulesFromRecord(r) {
+    const legacyGroups = r && !r[LEGACY_DOMAIN_GROUPS_MIGRATED_KEY] ? r.bmDomainGroups : null;
+    return normalizeTagRules(r && r[TAG_RULES_KEY], legacyGroups);
+  }
+
   async function loadTagRules() {
     if (tagRulesCache) return tagRulesCache;
     try {
@@ -624,8 +696,7 @@
         'bmDomainGroups',
         LEGACY_DOMAIN_GROUPS_MIGRATED_KEY
       ]);
-      const legacyGroups = r[LEGACY_DOMAIN_GROUPS_MIGRATED_KEY] ? null : r.bmDomainGroups;
-      tagRulesCache = normalizeTagRules(r[TAG_RULES_KEY], legacyGroups);
+      tagRulesCache = resolveTagRulesFromRecord(r);
     } catch (e) {
       tagRulesCache = normalizeTagRules();
     }
@@ -688,7 +759,7 @@
         tags.push(found);
     };
     DOMAIN_TAG_RULES.forEach(rule => {
-      if (rule.signals.some(signal => host.includes(signal))) rule.tags.forEach(add);
+      if (rule.signals.some(signal => matchesDomainSignal(host, signal))) rule.tags.forEach(add);
     });
     return tags;
   }
@@ -717,10 +788,13 @@
       }
     }
     const keywordText = [(item && item.title) || '', host, pathname].join(' ').toLowerCase();
-    const findTags = (map, text) => {
+    const findTags = (map, text, isDomain) => {
       const tags = [];
       Object.entries(map).forEach(([signal, values]) => {
-        if (!text.includes(signal.toLowerCase())) return;
+        const matched = isDomain
+          ? matchesDomainSignal(text, signal)
+          : text.includes(signal.toLowerCase());
+        if (!matched) return;
         values.forEach(value => {
           const found = pool.find(tag => String(tag).toLowerCase() === String(value).toLowerCase());
           if (
@@ -736,8 +810,8 @@
       return tags;
     };
     return {
-      domain: findTags(rules.domain, host),
-      keyword: findTags(rules.keyword, keywordText)
+      domain: findTags(rules.domain, host, true),
+      keyword: findTags(rules.keyword, keywordText, false)
     };
   }
 
@@ -1135,19 +1209,23 @@
     const t = normalizeToPool(tag);
     if (!t || !id) return false;
     const result = await persistTagChanges({ [id]: [t] }, 'merge');
-    return !!(result.ok && result.changed);
+    const ok = !!(result.ok && result.changed);
+    if (ok) scheduleSyncTags();
+    return ok;
   }
 
   // 移除单个标签；空数组时删除该书的标签记录
   async function removeTag(id, tag) {
     if (!id) return;
-    await persistTagChanges({ [id]: [tag] }, 'remove');
+    const result = await persistTagChanges({ [id]: [tag] }, 'remove');
+    if (result && result.ok && result.changed) scheduleSyncTags();
   }
 
   // 删除书签时清理其标签记录
   async function clearTags(id) {
     if (!id) return;
-    await persistTagChanges({ [id]: null });
+    const result = await persistTagChanges({ [id]: null });
+    if (result && result.ok && result.changed) scheduleSyncTags();
   }
 
   // 全部标签及计数：{ tag: count }（仅统计已加载的数据）
@@ -1202,27 +1280,46 @@
     return result;
   }
 
+  function normalizeHiddenUrlList(raw) {
+    return Array.isArray(raw)
+      ? raw
+          .map(item =>
+            String(item || '')
+              .trim()
+              .toLowerCase()
+          )
+          .filter(Boolean)
+      : [];
+  }
+
   // 读取失败时保留上一次成功读取的快照（若有），不缓存空集合：空集合会让 isHidden
   // 对所有书签返回 false，并且此后不再重读。
   async function loadHiddenIds() {
     if (hiddenCache && !hiddenStale) return hiddenCache;
     // 并发调用共用一个请求：两次并发读取可能一旧一新，后完成的那次会覆盖新值。
     if (hiddenLoading) return hiddenLoading;
-    const epoch = hiddenStaleEpoch;
+    let epoch = hiddenStaleEpoch;
     const task = (async () => {
-      for (let attempt = 0; attempt < 2; attempt++) {
+      for (let attempt = 0; attempt < 3; attempt++) {
         try {
           const r = await chrome.storage.local.get([HIDDEN_KEY, HIDDEN_URLS_KEY]);
+          // 读盘期间如果又有新写入或失效标记，说明刚读到的是过期快照：
+          // 禁止拿旧数据反盖新缓存，优先重读或保留当前可信内存快照。
+          if (hiddenStaleEpoch !== epoch) {
+            epoch = hiddenStaleEpoch;
+            if (attempt < 2) continue;
+            if (hiddenCache) {
+              hiddenStale = true;
+              return hiddenCache;
+            }
+          }
           hiddenCache = new Set(Array.isArray(r[HIDDEN_KEY]) ? r[HIDDEN_KEY].map(String) : []);
-          hiddenUrlCache = new Set(
-            Array.isArray(r[HIDDEN_URLS_KEY]) ? r[HIDDEN_URLS_KEY].map(String) : []
-          );
-          // 读取期间如果又收到新的失效标记，保持落后，下一次再读。
+          hiddenUrlCache = new Set(normalizeHiddenUrlList(r[HIDDEN_URLS_KEY]));
           hiddenStale = hiddenStaleEpoch !== epoch;
           return hiddenCache;
         } catch (e) {
           // 首次读取失败时再试一次，避免扩展刚唤醒时把整库隐藏误判为全部可见。
-          if (attempt === 1) {
+          if (attempt === 2) {
             if (!hiddenCache) return new Set();
             return hiddenCache;
           }
@@ -1242,6 +1339,59 @@
   async function loadHiddenUrls() {
     await loadHiddenIds();
     return hiddenUrlCache || new Set();
+  }
+
+  // 单次批量预热分析所需配置（tags / fixedTags / tagRules / domainGroups / hiddenIds），
+  // 将原本 4-5 次独立 chrome.storage.local.get IPC 合并为 1 次往返，同时保留各分支原有竞态防护。
+  async function preloadAnalysisConfig() {
+    const needTags = !tagsCache;
+    const needFixedTags = !fixedTagsCache;
+    const needTagRules = !tagRulesCache;
+    const needHidden = (!hiddenCache || hiddenStale) && !hiddenLoading;
+    const keys = [];
+    if (needTags) keys.push(TAGS_KEY);
+    if (needFixedTags) keys.push(FIXED_TAGS_KEY);
+    if (needTagRules) {
+      keys.push(TAG_RULES_KEY, 'bmDomainGroups', LEGACY_DOMAIN_GROUPS_MIGRATED_KEY);
+    }
+    if (needHidden) {
+      keys.push(HIDDEN_KEY, HIDDEN_URLS_KEY);
+    }
+    if (keys.length) {
+      const hiddenEpoch = hiddenStaleEpoch;
+      try {
+        const record = await chrome.storage.local.get(keys);
+        if (record && typeof record === 'object') {
+          if (needTags && !tagsCache) {
+            tagsCache =
+              record[TAGS_KEY] && typeof record[TAGS_KEY] === 'object' ? record[TAGS_KEY] : {};
+          }
+          if (needFixedTags && !fixedTagsCache) {
+            fixedTagsCache = resolveFixedTagsFromRecord(record);
+          }
+          if (needTagRules && !tagRulesCache) {
+            tagRulesCache = resolveTagRulesFromRecord(record);
+          }
+          if (needHidden && hiddenStaleEpoch === hiddenEpoch && !hiddenLoading) {
+            hiddenCache = new Set(
+              Array.isArray(record[HIDDEN_KEY]) ? record[HIDDEN_KEY].map(String) : []
+            );
+            hiddenUrlCache = new Set(normalizeHiddenUrlList(record[HIDDEN_URLS_KEY]));
+            hiddenStale = hiddenStaleEpoch !== hiddenEpoch;
+          }
+        }
+      } catch (e) {
+        /* 单次预热失败时交由下方的独立加载器按原有重试/兜底路径补齐 */
+      }
+    }
+    const [domainGroups, tags, fixedTags, tagRules, hiddenIds] = await Promise.all([
+      loadDomainGroups().catch(() => ({})),
+      loadTags().catch(() => ({})),
+      loadFixedTags().catch(() => [...DEFAULT_FIXED_TAGS, FALLBACK_TAG]),
+      loadTagRules().catch(() => normalizeTagRules()),
+      loadHiddenIds().catch(() => hiddenCache || new Set())
+    ]);
+    return { domainGroups, tags, fixedTags, tagRules, hiddenIds };
   }
 
   // 标记缓存落后，下次读取时重读。坚持不清空，避免出现「全部可见」的空窗。
@@ -1283,9 +1433,7 @@
       try {
         // 写入前再读一次最新集合：另一个页面可能刚隐藏了新的网址，不能把它覆盖掉。
         const latest = await chrome.storage.local.get(HIDDEN_URLS_KEY);
-        const latestUrls = new Set(
-          Array.isArray(latest[HIDDEN_URLS_KEY]) ? latest[HIDDEN_URLS_KEY].map(String) : []
-        );
+        const latestUrls = new Set(normalizeHiddenUrlList(latest[HIDDEN_URLS_KEY]));
         urls.forEach(key => latestUrls.add(key));
         await chrome.storage.local.set({ [HIDDEN_URLS_KEY]: [...latestUrls] });
         hiddenUrlCache = latestUrls;
@@ -1306,20 +1454,27 @@
   // desiredHidden 是界面此刻显示的「点击后应有的状态」：显式传入它，而不是让本函数
   // 自己按 storage 反转。两者不一致时（另一页面刚改过、或 URL 键已命中），自行反转
   // 会让「点隐藏」执行成「取消隐藏」，表现为同一次操作要点两次才生效。
-  async function toggleHidden(id, urlKey, desiredHidden) {
+  // relatedIds 用于传入同网址的重复书签 ID，取消隐藏时一并清理，防止扫描重建 URL 键回弹。
+  async function toggleHidden(id, urlKey, desiredHidden, relatedIds) {
     if (!id) return false;
     return queueHiddenMutation(async () => {
-      const key = urlKey ? String(urlKey).toLowerCase() : '';
+      const key = urlKey ? String(urlKey).trim().toLowerCase() : '';
+      const related = Array.isArray(relatedIds)
+        ? relatedIds.map(item => String(item || '')).filter(Boolean)
+        : [];
+      const targetIds = [...new Set([String(id), ...related])];
       // 读改写直接从 storage 取独立快照，不依赖（也不清空）页面缓存：
       // 既避免用陈旧集合整表覆盖，也不会在写回前留下「全部可见」的空窗。
       const stored = await chrome.storage.local.get([HIDDEN_KEY, HIDDEN_URLS_KEY]);
       const ids = new Set(Array.isArray(stored[HIDDEN_KEY]) ? stored[HIDDEN_KEY].map(String) : []);
-      const urls = new Set(
-        Array.isArray(stored[HIDDEN_URLS_KEY]) ? stored[HIDDEN_URLS_KEY].map(String) : []
-      );
-      const currentlyHidden = ids.has(String(id)) || (key && urls.has(key));
+      const urls = new Set(normalizeHiddenUrlList(stored[HIDDEN_URLS_KEY]));
+      const currentlyHidden =
+        targetIds.some(targetId => ids.has(targetId)) || (key && urls.has(key));
       const nowHidden = typeof desiredHidden === 'boolean' ? desiredHidden : !currentlyHidden;
-      if (nowHidden === currentlyHidden) {
+      const alreadyConverged = nowHidden
+        ? targetIds.every(targetId => ids.has(targetId)) && (!key || urls.has(key))
+        : targetIds.every(targetId => !ids.has(targetId)) && (!key || !urls.has(key));
+      if (alreadyConverged) {
         // 已经是目标状态：不重复写盘，但把缓存对齐到刚才读到的 storage 快照。
         hiddenCache = ids;
         hiddenUrlCache = urls;
@@ -1328,10 +1483,10 @@
         return nowHidden;
       }
       if (nowHidden) {
-        ids.add(String(id));
+        targetIds.forEach(targetId => ids.add(targetId));
         if (key) urls.add(key);
       } else {
-        ids.delete(String(id));
+        targetIds.forEach(targetId => ids.delete(targetId));
         if (key) urls.delete(key);
       }
       // 写入失败必须向上抛出：静默吞掉会让界面显示「已隐藏」，重开页面后又出现。
@@ -1361,9 +1516,7 @@
     return queueHiddenMutation(async () => {
       const stored = await chrome.storage.local.get([HIDDEN_KEY, HIDDEN_URLS_KEY]);
       const ids = new Set(Array.isArray(stored[HIDDEN_KEY]) ? stored[HIDDEN_KEY].map(String) : []);
-      const urls = new Set(
-        Array.isArray(stored[HIDDEN_URLS_KEY]) ? stored[HIDDEN_URLS_KEY].map(String) : []
-      );
+      const urls = new Set(normalizeHiddenUrlList(stored[HIDDEN_URLS_KEY]));
       list.forEach(entry => {
         const id = entry && entry.id ? String(entry.id) : '';
         const key = entry && entry.key ? String(entry.key).toLowerCase() : '';
@@ -1386,6 +1539,29 @@
     });
   }
 
+  // 编辑已隐藏书签修改网址后迁移 bmHiddenUrls：保留新网址隐藏，并按库内是否还有同旧网址书签清理旧键。
+  async function migrateHiddenUrl(id, oldUrl, newUrl, hasOtherSameOldUrl) {
+    const oldKey = oldUrl ? urlKey(oldUrl) : '';
+    const newKey = newUrl ? urlKey(newUrl) : '';
+    if (!id || !oldKey || !newKey || oldKey === newKey) return false;
+    return queueHiddenMutation(async () => {
+      const stored = await chrome.storage.local.get([HIDDEN_KEY, HIDDEN_URLS_KEY]);
+      const ids = new Set(Array.isArray(stored[HIDDEN_KEY]) ? stored[HIDDEN_KEY].map(String) : []);
+      const urls = new Set(normalizeHiddenUrlList(stored[HIDDEN_URLS_KEY]));
+      const strId = String(id);
+      if (!ids.has(strId) && !urls.has(oldKey)) return false;
+      ids.add(strId);
+      urls.add(newKey);
+      if (!hasOtherSameOldUrl) urls.delete(oldKey);
+      await chrome.storage.local.set({ [HIDDEN_KEY]: [...ids], [HIDDEN_URLS_KEY]: [...urls] });
+      hiddenCache = ids;
+      hiddenUrlCache = urls;
+      hiddenStale = true;
+      hiddenStaleEpoch++;
+      return true;
+    });
+  }
+
   // 同域名+同路由检测用的路由键：普通页面取路径第一段（/index.html 视为首页）。
   // hash 路由携带实际页面位置，保留完整路由及参数，避免将不同 SPA 页面误判为同一路由。
   function routeKeyFromParsedUrl(url) {
@@ -1404,7 +1580,22 @@
     }
   }
 
-  // 分析器热路径：一次 URL 解析生成全部派生字段，避免 host/key/route 各自重新解析。
+  // 轻量级元数据（仅解析 host 与归一化 key，供新标签页极速首屏跳过分类/敏感/路由计算）
+  function getBookmarkLightMetadata(rawUrl) {
+    const url = String(rawUrl || '');
+    let host = '';
+    let key = url.trim().toLowerCase();
+    try {
+      const parsed = new URL(url);
+      host = parsed.hostname;
+      key = urlKeyFromParsedUrl(parsed);
+    } catch (e) {
+      /* 与 urlKey 的无效 URL 回退一致 */
+    }
+    return { host, key };
+  }
+
+  // 分析器热路径：一次 URL 解析生成全部派生字段，避免 host/key/route/敏感检测各自重新解析。
   function getBookmarkMetadata(rawUrl, title) {
     const url = String(rawUrl || '');
     const safeTitle = String(title || '');
@@ -1412,8 +1603,9 @@
     let domain = '';
     let key = url.trim().toLowerCase();
     let route = '(无效)';
+    let parsed = null;
     try {
-      const parsed = new URL(url);
+      parsed = new URL(url);
       host = parsed.hostname;
       domain = getRegisteredDomain(host);
       key = urlKeyFromParsedUrl(parsed);
@@ -1428,7 +1620,7 @@
       key,
       route,
       category: categorizeWithHay(host, searchText, domain),
-      sensitive: detectSensitive(host, url, safeTitle),
+      sensitive: parsed ? detectSensitiveFromParsedUrl(parsed, safeTitle || host || '') : [],
       searchText
     };
   }
@@ -2857,7 +3049,10 @@
             if (child.tagName === 'DT') {
               const h3 = child.querySelector(':scope > H3, :scope > h3');
               const a = child.querySelector(':scope > A, :scope > a');
-              const subDl = child.querySelector(':scope > DL, :scope > dl');
+              let subDl = child.querySelector(':scope > DL, :scope > dl');
+              if (!subDl && child.nextElementSibling && child.nextElementSibling.tagName === 'DL') {
+                subDl = child.nextElementSibling;
+              }
               if (h3) {
                 const subChildren = subDl ? parseDl(subDl) : [];
                 items.push({
@@ -2961,6 +3156,15 @@
     return root.children;
   }
 
+  function collectHttpBookmarks(nodes, out) {
+    for (const node of nodes || []) {
+      if (!node || isNativeSyncRoot(node)) continue;
+      if (node.url) out.push(node);
+      if (node.children) collectHttpBookmarks(node.children, out);
+    }
+    return out;
+  }
+
   async function importBookmarksHTML(htmlText, options = {}) {
     const dryRun = !!options.dryRun;
     const keepDuplicates = !!options.keepDuplicates;
@@ -2971,10 +3175,15 @@
 
     const stats = { folders: 0, bookmarks: 0, merged: 0, skipped: 0 };
     const tree = await chrome.bookmarks.getTree();
-    const existingItems = flattenBookmarksTree(tree);
+    const existingItems = collectHttpBookmarks(tree, []);
     const bookmarksByUrl = new Map();
     for (const item of existingItems) {
-      if (!bookmarksByUrl.has(item.url)) bookmarksByUrl.set(item.url, item);
+      try {
+        const normalized = normalizeHttpUrl(item.url).href;
+        if (!bookmarksByUrl.has(normalized)) bookmarksByUrl.set(normalized, item);
+      } catch (e) {
+        /* 忽略现有的非 HTTP(S) 书签 */
+      }
     }
 
     const rootChildren = (tree[0] && tree[0].children) || [];
@@ -2984,11 +3193,14 @@
     const defaultParentId = bookmarkBar ? bookmarkBar.id : '1';
 
     const restoredTags = {};
-    const currentTags = getTags() || {};
+    if (!dryRun) {
+      await Promise.all([loadTags(), loadFixedTags()]);
+    }
 
     async function walk(list, parentId) {
       for (const node of list) {
         if (node.type === 'folder') {
+          if (isNativeSyncRoot({ title: node.title })) continue;
           if (dryRun) {
             stats.folders++;
             await walk(node.children || [], parentId);
@@ -3018,10 +3230,13 @@
           const existing = !keepDuplicates && bookmarksByUrl.get(url);
           if (existing) {
             stats.merged++;
-            if (!dryRun && node.tags && node.tags.length) {
-              const prev = currentTags[existing.id] || [];
-              const mergedTags = Array.from(new Set([...prev, ...node.tags]));
-              restoredTags[existing.id] = mergedTags;
+            if (!dryRun && Array.isArray(node.tags) && node.tags.length) {
+              const tags = node.tags.filter(tag => typeof tag === 'string' && tag.trim());
+              if (tags.length) {
+                restoredTags[existing.id] = [
+                  ...new Set([...(restoredTags[existing.id] || []), ...tags])
+                ];
+              }
             }
             continue;
           }
@@ -3041,8 +3256,13 @@
               createInfo.url,
               created.id
             );
-            if (node.tags && node.tags.length) {
-              restoredTags[created.id] = node.tags;
+            if (Array.isArray(node.tags) && node.tags.length) {
+              const tags = node.tags.filter(tag => typeof tag === 'string' && tag.trim());
+              if (tags.length) {
+                restoredTags[created.id] = [
+                  ...new Set([...(restoredTags[created.id] || []), ...tags])
+                ];
+              }
             }
             stats.bookmarks++;
           } catch (e) {
@@ -3056,9 +3276,7 @@
     await walk(nodes, defaultParentId);
 
     if (!dryRun && Object.keys(restoredTags).length) {
-      const mergedAll = { ...currentTags, ...restoredTags };
-      await chrome.storage.local.set({ bmTags: mergedAll });
-      setCachedTags(mergedAll);
+      await mergeTagsBatch(restoredTags);
     }
 
     return stats;
@@ -3142,28 +3360,37 @@
         return isTimeout ? '请求超时（可能需要科学上网）' : '无法建立外网连接（可能需要科学上网）';
       }
       return isTimeout
-        ? '请求超时（可能需要科学上网）'
+        ? '请求超时（站点响应过慢或网络受限）'
         : defaultMsg || '连接失败（站点可能已下线）';
     }
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    let timer = null;
-    if (controller) {
-      timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    async function fetchStep(init, stepTimeoutMs) {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), stepTimeoutMs) : null;
+      try {
+        return await fetch(url, {
+          ...init,
+          signal: controller ? controller.signal : undefined
+        });
+      } catch (err) {
+        const isAborted =
+          (controller && controller.signal.aborted) ||
+          (err && (err.name === 'AbortError' || String(err).includes('abort')));
+        const wrapped = new Error((err && err.message) || String(err));
+        wrapped.isAborted = isAborted;
+        throw wrapped;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
 
+    const perStepTimeout = Math.max(1500, Math.round(timeoutMs));
     try {
       let res;
       try {
-        res = await fetch(url, {
-          method: 'HEAD',
-          signal: controller ? controller.signal : undefined,
-          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
-        });
+        res = await fetchStep({ method: 'HEAD' }, perStepTimeout);
       } catch (headErr) {
-        const isHeadAborted =
-          (controller && controller.signal.aborted) ||
-          (headErr && (headErr.name === 'AbortError' || String(headErr).includes('abort')));
-        if (isHeadAborted) {
+        if (headErr.isAborted) {
           return {
             status: 'suspicious',
             code: 0,
@@ -3173,16 +3400,15 @@
         }
         // 若 HEAD 失败或被拒绝，尝试 GET 首字节
         try {
-          res = await fetch(url, {
-            method: 'GET',
-            signal: controller ? controller.signal : undefined,
-            headers: { Range: 'bytes=0-0' }
-          });
+          res = await fetchStep(
+            {
+              method: 'GET',
+              headers: { Range: 'bytes=0-0' }
+            },
+            perStepTimeout
+          );
         } catch (getErr) {
-          const isGetAborted =
-            (controller && controller.signal.aborted) ||
-            (getErr && (getErr.name === 'AbortError' || String(getErr).includes('abort')));
-          if (isGetAborted) {
+          if (getErr.isAborted) {
             return {
               status: 'suspicious',
               code: 0,
@@ -3191,28 +3417,27 @@
             };
           }
 
-          // 核心防误判探针：大部分国内正常站点因无 Access-Control-Allow-Origin，浏览器普通 fetch 会报 Failed to fetch。
-          // 此处通过 mode: 'no-cors' 探测底层 TCP/TLS 和服务器是否能实际连通与返回数据。
+          // 核心防误判探针：未授予跨域权限且无 Access-Control-Allow-Origin 时，普通 fetch 会报 Failed to fetch。
+          // 此处通过 mode: 'no-cors' 探测底层 TCP/TLS 和服务器是否能实际连通，并标明 opaque: true（无法校验 404）。
           try {
-            const opaqueRes = await fetch(url, {
-              method: 'GET',
-              mode: 'no-cors',
-              signal: controller ? controller.signal : undefined,
-              cache: 'no-cache'
-            });
+            const opaqueRes = await fetchStep(
+              {
+                method: 'GET',
+                mode: 'no-cors',
+                cache: 'no-cache'
+              },
+              perStepTimeout
+            );
             if (opaqueRes) {
               return {
                 status: 'ok',
                 code: 200,
-                reason: '网络连通正常（受同源保护）'
+                opaque: true,
+                reason: '网络连通正常（受同源保护，未校验 404）'
               };
             }
           } catch (noCorsErr) {
-            const isNoCorsAborted =
-              (controller && controller.signal.aborted) ||
-              (noCorsErr &&
-                (noCorsErr.name === 'AbortError' || String(noCorsErr).includes('abort')));
-            if (isNoCorsAborted) {
+            if (noCorsErr.isAborted) {
               return {
                 status: 'suspicious',
                 code: 0,
@@ -3228,8 +3453,6 @@
             };
           }
         }
-      } finally {
-        if (timer) clearTimeout(timer);
       }
 
       const code = res.status;
@@ -3267,8 +3490,10 @@
       }
       return { status: 'ok', code, reason: '正常' };
     } catch (err) {
-      if (timer) clearTimeout(timer);
-      const isTimeout = err && (err.name === 'AbortError' || String(err).includes('abort'));
+      const isTimeout = !!(
+        err &&
+        (err.isAborted || err.name === 'AbortError' || String(err).includes('abort'))
+      );
       return {
         status: 'suspicious',
         code: 0,
@@ -3345,10 +3570,18 @@
   ];
 
   let pinyinCollator = null;
-  try {
-    pinyinCollator = new Intl.Collator('zh-CN-u-co-pinyin');
-  } catch (e) {
-    pinyinCollator = null;
+  let pinyinCollatorInitialized = false;
+
+  function getPinyinCollator() {
+    if (!pinyinCollatorInitialized) {
+      pinyinCollatorInitialized = true;
+      try {
+        pinyinCollator = new Intl.Collator('zh-CN-u-co-pinyin');
+      } catch (e) {
+        pinyinCollator = null;
+      }
+    }
+    return pinyinCollator;
   }
 
   const PINYIN_SPECIAL_INITIALS = {
@@ -3367,20 +3600,44 @@
     解: 'j'
   };
 
+  const charInitialCache = new Map();
+  const pinyinKeywordsCache = new Map();
+  const MAX_PINYIN_CHAR_CACHE = 8192;
+  const MAX_PINYIN_KEYWORD_CACHE = 4096;
+
   function getCharInitial(char) {
     if (!char) return '';
-    if (PINYIN_SPECIAL_INITIALS[char]) return PINYIN_SPECIAL_INITIALS[char];
+    const cached = charInitialCache.get(char);
+    if (cached !== undefined) return cached;
+    if (PINYIN_SPECIAL_INITIALS[char]) {
+      const sp = PINYIN_SPECIAL_INITIALS[char];
+      charInitialCache.set(char, sp);
+      return sp;
+    }
     const code = char.charCodeAt(0);
     if (code < 0x4e00 || code > 0x9fa5) return '';
+    const collator = getPinyinCollator();
+    if (!collator) return '';
 
-    if (!pinyinCollator) return '';
-    if (pinyinCollator.compare(char, PINYIN_BOUNDARIES[0].c) < 0) return '';
-    for (let i = PINYIN_BOUNDARIES.length - 1; i >= 0; i--) {
-      if (pinyinCollator.compare(char, PINYIN_BOUNDARIES[i].c) >= 0) {
-        return PINYIN_BOUNDARIES[i].p;
+    let initial = '';
+    if (collator.compare(char, PINYIN_BOUNDARIES[0].c) >= 0) {
+      let lo = 0;
+      let hi = PINYIN_BOUNDARIES.length - 1;
+      let best = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (collator.compare(char, PINYIN_BOUNDARIES[mid].c) >= 0) {
+          best = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
       }
+      initial = PINYIN_BOUNDARIES[best].p;
     }
-    return '';
+    if (charInitialCache.size >= MAX_PINYIN_CHAR_CACHE) charInitialCache.clear();
+    charInitialCache.set(char, initial);
+    return initial;
   }
 
   function toPinyinInitials(text) {
@@ -3388,11 +3645,18 @@
     let initials = '';
     for (let i = 0; i < text.length; i++) {
       const char = text[i];
-      const initial = getCharInitial(char);
-      if (initial) {
-        initials += initial;
-      } else if (/[a-zA-Z0-9]/.test(char)) {
-        initials += char.toLowerCase();
+      const code = char.charCodeAt(0);
+      if (code >= 48 && code <= 57) {
+        initials += char;
+      } else if (code >= 97 && code <= 122) {
+        initials += char;
+      } else if (code >= 65 && code <= 90) {
+        initials += String.fromCharCode(code + 32);
+      } else if (code >= 0x4e00 && code <= 0x9fa5) {
+        const initial = getCharInitial(char);
+        if (initial) initials += initial;
+      } else if (PINYIN_SPECIAL_INITIALS[char]) {
+        initials += PINYIN_SPECIAL_INITIALS[char];
       }
     }
     return initials;
@@ -3427,20 +3691,26 @@
     算法: 'suanfa',
     架构: 'jiagou'
   };
+  const PINYIN_COMMON_WORD_ENTRIES = Object.entries(PINYIN_COMMON_WORDS);
 
   function toPinyinKeywords(text) {
     if (!text || typeof text !== 'string') return [];
+    const cached = pinyinKeywordsCache.get(text);
+    if (cached !== undefined) return cached.slice();
     const keywords = [];
     const initials = toPinyinInitials(text);
     if (initials && initials !== text.toLowerCase()) {
       keywords.push(initials);
     }
-    for (const [word, py] of Object.entries(PINYIN_COMMON_WORDS)) {
-      if (text.includes(word)) {
-        keywords.push(py);
+    for (let i = 0; i < PINYIN_COMMON_WORD_ENTRIES.length; i++) {
+      const entry = PINYIN_COMMON_WORD_ENTRIES[i];
+      if (text.includes(entry[0])) {
+        keywords.push(entry[1]);
       }
     }
-    return keywords;
+    if (pinyinKeywordsCache.size >= MAX_PINYIN_KEYWORD_CACHE) pinyinKeywordsCache.clear();
+    pinyinKeywordsCache.set(text, keywords);
+    return keywords.slice();
   }
 
   global.BMPinyin = {
@@ -3601,12 +3871,15 @@
     upgradeDefaultFixedTags,
     loadHiddenIds,
     loadHiddenUrls,
+    preloadAnalysisConfig,
     ensureHiddenUrls,
     invalidateHiddenIds,
     isHidden,
     toggleHidden,
     setHiddenBulk,
+    migrateHiddenUrl,
     routeKeyOf,
+    getBookmarkLightMetadata,
     getBookmarkMetadata,
     setTags,
     setTagsBatch,

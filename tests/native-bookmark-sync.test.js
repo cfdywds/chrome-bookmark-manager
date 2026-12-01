@@ -2791,4 +2791,147 @@ describe('原生书签标签同步', () => {
       else globalThis.chrome = previousChrome;
     }
   });
+
+  it('ID 漂移且仅通过 bmHiddenUrls 取消隐藏时，仍触发原生同步写回 hidden: false', async () => {
+    const source = createHarness(createTree([
+      { id: 'source', parentId: '1', title: 'Drift', url: 'https://drift.example/page' }
+    ]), {
+      bmHiddenIds: ['source'],
+      bmHiddenUrls: ['drift.example/page'],
+      bmFixedTags: [],
+      bmTagRules: { domain: {}, keyword: {} }
+    });
+    globalThis.chrome = source.chrome;
+    new Function(backgroundCode)();
+
+    try {
+      await source.send({ type: 'bmNativeTagSync', action: 'setEnabled', enabled: true });
+      expect(source.localData.bmNativeTagSyncRecords['drift.example/page'].hidden).toBe(true);
+
+      // 对端先水合拿到 hidden: true 的完整状态
+      const target = createHarness(clone(source.tree), {
+        bmHiddenIds: [],
+        bmHiddenUrls: []
+      });
+      target.tree[0].children[0].children = [
+        { id: 'target', parentId: '1', title: 'Drift', url: 'https://drift.example/page' }
+      ];
+      globalThis.chrome = target.chrome;
+      new Function(backgroundCode)();
+      await expect(target.send({ type: 'bmNativeTagSync', action: 'hydrate' }))
+        .resolves.toMatchObject({ ok: true });
+      expect(target.localData.bmHiddenIds).toContain('target');
+      expect(target.localData.bmHiddenUrls).toContain('drift.example/page');
+
+      // 切回设备 A：模拟书签 ID 发生漂移且本地仅剩 URL 维度的隐藏记录
+      globalThis.chrome = source.chrome;
+      source.tree[0].children[0].children[0].id = 'drifted-id';
+      source.localData.bmHiddenIds = [];
+
+      // 仅移除 bmHiddenUrls 中的 URL 键，应由 storage.onChanged 精确驱动同步写入 hidden: false
+      await source.chrome.storage.local.set({ bmHiddenUrls: [] });
+      await vi.waitFor(
+        () => expect(source.localData.bmNativeTagSyncRecords['drift.example/page'].hidden).toBe(false),
+        { timeout: 5000 }
+      );
+
+      // 原地更新对端本地书签树中的同步目录，模拟 Chrome Sync 推送新同步分片到达对端
+      target.tree[0].children[1].children = clone(source.tree[0].children[1].children);
+      globalThis.chrome = target.chrome;
+
+      await expect(target.send({ type: 'bmNativeTagSync', action: 'hydrate' }))
+        .resolves.toMatchObject({ ok: true });
+      expect(target.localData.bmHiddenIds).not.toContain('target');
+      expect(target.localData.bmHiddenUrls).not.toContain('drift.example/page');
+    } finally {
+      if (previousChrome === undefined) delete globalThis.chrome;
+      else globalThis.chrome = previousChrome;
+    }
+  });
+
+  it('SW 休眠漏监听期间隐藏状态被直接落盘后，兜底 publish 会对账并同步隐藏给对端', async () => {
+    const source = createHarness(createTree([
+      { id: 'source', parentId: '1', title: 'Private', url: 'https://private.example/doc' }
+    ]), {
+      bmHiddenIds: [],
+      bmHiddenUrls: [],
+      bmTags: { source: ['文档'] },
+      bmFixedTags: ['文档'],
+      bmTagRules: { domain: {}, keyword: {} }
+    });
+    globalThis.chrome = source.chrome;
+    new Function(backgroundCode)();
+
+    try {
+      await source.send({ type: 'bmNativeTagSync', action: 'setEnabled', enabled: true });
+      expect(source.localData.bmNativeTagSyncRecords['private.example/doc'].hidden).toBe(false);
+
+      // 模拟 SW 休眠期间由页面写盘隐藏状态（未经过 storage.onChanged 唤醒），随后靠 scheduleSyncTags -> publish 唤醒 SW
+      source.localData.bmHiddenIds = ['source'];
+      source.localData.bmHiddenUrls = ['private.example/doc'];
+
+      await expect(source.send({ type: 'bmNativeTagSync', action: 'publish', includeConfig: true }))
+        .resolves.toMatchObject({ ok: true, changed: true });
+      expect(source.localData.bmNativeTagSyncRecords['private.example/doc'].hidden).toBe(true);
+
+      const target = createHarness(clone(source.tree), { bmHiddenIds: [], bmHiddenUrls: [] });
+      target.tree[0].children[0].children = [
+        { id: 'target', parentId: '1', title: 'Private', url: 'https://private.example/doc' }
+      ];
+      globalThis.chrome = target.chrome;
+      new Function(backgroundCode)();
+
+      await expect(target.send({ type: 'bmNativeTagSync', action: 'hydrate' }))
+        .resolves.toMatchObject({ ok: true, changed: true });
+      expect(target.localData.bmHiddenIds).toContain('target');
+      expect(target.localData.bmHiddenUrls).toContain('private.example/doc');
+    } finally {
+      if (previousChrome === undefined) delete globalThis.chrome;
+      else globalThis.chrome = previousChrome;
+    }
+  });
+
+  it('本机因 ID 漂移只保留了 bmHiddenUrls 时，远端取消隐藏仍会清空本机隐藏', async () => {
+    const source = createHarness(createTree([
+      { id: 'source', parentId: '1', title: 'Drift', url: 'https://drift-unhide.example/page' }
+    ]), {
+      bmHiddenIds: ['source'],
+      bmHiddenUrls: ['drift-unhide.example/page'],
+      bmFixedTags: [],
+      bmTagRules: { domain: {}, keyword: {} }
+    });
+    globalThis.chrome = source.chrome;
+    new Function(backgroundCode)();
+
+    try {
+      await source.send({ type: 'bmNativeTagSync', action: 'setEnabled', enabled: true });
+      await source.chrome.storage.local.set({ bmHiddenIds: [], bmHiddenUrls: [] });
+      await vi.waitFor(
+        () => expect(source.localData.bmNativeTagSyncRecords['drift-unhide.example/page'].hidden).toBe(false),
+        { timeout: 5000 }
+      );
+
+      // 目标设备曾同步过 hidden=true，随后经历书签 ID 漂移且丢失了 bmHiddenIds，仅剩 URL 键维持隐藏
+      const target = createHarness(clone(source.tree), {
+        bmHiddenIds: [],
+        bmHiddenUrls: ['drift-unhide.example/page'],
+        bmNativeTagSyncRecords: {
+          'drift-unhide.example/page': { tags: [], hidden: true, revision: [1, 0, 'target-dev'] }
+        }
+      });
+      target.tree[0].children[0].children = [
+        { id: 'target-drifted', parentId: '1', title: 'Drift', url: 'https://drift-unhide.example/page' }
+      ];
+      globalThis.chrome = target.chrome;
+      new Function(backgroundCode)();
+
+      await expect(target.send({ type: 'bmNativeTagSync', action: 'hydrate' }))
+        .resolves.toMatchObject({ ok: true, changed: true });
+      expect(target.localData.bmHiddenIds).toEqual([]);
+      expect(target.localData.bmHiddenUrls).toEqual([]);
+    } finally {
+      if (previousChrome === undefined) delete globalThis.chrome;
+      else globalThis.chrome = previousChrome;
+    }
+  });
 });

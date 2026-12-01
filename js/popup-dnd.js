@@ -71,6 +71,19 @@
 
   const dsFromSameParent = (a, b) => String(a) === String(b);
 
+  function isDescendantFolder(folderById, ancestorId, targetId) {
+    if (!folderById || !ancestorId || !targetId) return false;
+    const rootId = String(ancestorId);
+    let current = folderById.get(String(targetId));
+    const seen = new Set();
+    while (current && !seen.has(String(current.id))) {
+      if (String(current.id) === rootId) return true;
+      seen.add(String(current.id));
+      current = current.parentId ? folderById.get(String(current.parentId)) : null;
+    }
+    return false;
+  }
+
   function bindDrag(ctx) {
     const contentEl = ctx.contentEl || document.querySelector('#content');
     if (!contentEl) return;
@@ -111,11 +124,22 @@
       const head = e.target.closest('.group-head');
       if (!row && !head) return;
       e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
       clearDragHints();
       if (row) {
-        const rect = row.getBoundingClientRect();
         const isFolderRow = row.dataset.type === 'folder';
+        if (dragState && dragState.type === 'folder') {
+          const DATA = getData();
+          const folderById = DATA && DATA.folderTree && DATA.folderTree.folderById;
+          const targetFolderId = isFolderRow
+            ? row.dataset.id
+            : (getItemById(row.dataset.id) || {}).parentId;
+          if (isDescendantFolder(folderById, dragState.id, targetFolderId)) {
+            e.dataTransfer.dropEffect = 'none';
+            return;
+          }
+        }
+        e.dataTransfer.dropEffect = 'move';
+        const rect = row.getBoundingClientRect();
         row.classList.add('drop-target');
         if (isFolderRow && dragState && dragState.type === 'folder') {
           row.classList.add(e.clientY < rect.top + rect.height / 2 ? 'drop-before' : 'drop-after');
@@ -125,24 +149,28 @@
           row.classList.add(e.clientY < rect.top + rect.height / 2 ? 'drop-before' : 'drop-after');
         }
       } else if (head) {
+        e.dataTransfer.dropEffect = 'move';
         head.classList.add('drop-target');
         head.closest('.group').classList.add('drag-target');
       }
     });
 
-    async function dropOntoRow(row, drag) {
+    async function dropOntoRow(row, drag, placeAfter) {
       if (!drag) return;
       const targetIt = getItemById(row.dataset.id);
       if (!targetIt) return;
       const children = await chrome.bookmarks.getChildren(targetIt.parentId);
       let index = children.findIndex(c => c.id === targetIt.id);
+      if (index < 0) index = 0;
+      else if (placeAfter) index += 1;
       if (dsFromSameParent(drag.fromParent, targetIt.parentId)) {
         const fromIndex = children.findIndex(c => c.id === drag.id);
         if (fromIndex >= 0 && fromIndex < index) index -= 1;
       }
+      index = Math.max(0, Math.min(index, children.length));
       await chrome.bookmarks.move(drag.id, {
         parentId: targetIt.parentId,
-        index: index < 0 ? 0 : index
+        index
       });
       toast('已移动书签 ✓', 'ok');
     }
@@ -168,7 +196,7 @@
           toast('文件夹不能加标签，请在文件夹视图操作', 'warn');
           return;
         }
-        await BM.persistTagChanges({ [drag.id]: [tag] }, 'merge');
+        await BM.mergeTagsBatch({ [drag.id]: [tag] });
         toast('已加标签 #' + tag + ' ✓', 'ok');
         refresh();
         return;
@@ -185,10 +213,11 @@
       toast('已移动到「' + name + '」✓', 'ok');
     }
 
-    async function dropFolderOntoTarget(targetId, drag) {
+    async function dropFolderOntoTarget(targetId, drag, placeAfter) {
       let targetParentId, targetNodeId;
       const DATA = getData();
-      const folderNode = DATA.folderTree && DATA.folderTree.folderById.get(targetId);
+      const folderById = DATA.folderTree && DATA.folderTree.folderById;
+      const folderNode = folderById && folderById.get(targetId);
       if (folderNode) {
         targetParentId = folderNode.parentId;
         targetNodeId = targetId;
@@ -198,6 +227,10 @@
         targetParentId = it.parentId;
         targetNodeId = targetId;
       }
+      if (isDescendantFolder(folderById, drag.id, folderNode ? targetId : targetParentId)) {
+        toast('不能将文件夹移动到自身或其子文件夹下', 'warn');
+        return;
+      }
       if (String(drag.id) === String(targetParentId)) {
         toast('不能移动到原位置', 'warn');
         return;
@@ -205,11 +238,12 @@
       const children = await chrome.bookmarks.getChildren(targetParentId);
       let index = children.findIndex(c => String(c.id) === String(targetNodeId));
       if (index < 0) index = 0;
+      else if (placeAfter) index += 1;
       if (String(drag.fromParent) === String(targetParentId)) {
         const fromIndex = children.findIndex(c => String(c.id) === String(drag.id));
         if (fromIndex >= 0 && fromIndex < index) index -= 1;
       }
-      if (index < 0) index = 0;
+      index = Math.max(0, Math.min(index, children.length));
       await chrome.bookmarks.move(drag.id, { parentId: targetParentId, index });
       toast('已移动文件夹 ✓', 'ok');
     }
@@ -233,7 +267,7 @@
         toast('目标书签无可继承的标签', 'warn');
         return;
       }
-      await BM.persistTagChanges({ [drag.id]: targetTags }, 'merge');
+      await BM.mergeTagsBatch({ [drag.id]: targetTags });
       toast('已继承 ' + targetTags.length + ' 个标签 ✓', 'ok');
       refresh();
     }
@@ -247,6 +281,11 @@
       const head = e.target.closest('.group-head');
       const currentTab = getCurrentTab();
       const ORG_VIEW = getOrgView();
+      let placeAfter = false;
+      if (row) {
+        const rect = row.getBoundingClientRect();
+        placeAfter = e.clientY >= rect.top + rect.height / 2;
+      }
       try {
         if (currentTab === 'organize' && ORG_VIEW === 'tags' && drag.type === 'bookmark') {
           if (head) await dropOntoGroup(head, drag);
@@ -254,10 +293,11 @@
         } else if (row && row.dataset.id !== drag.id) {
           const isFolderRow = row.dataset.type === 'folder';
           if (isFolderRow && drag.type === 'folder')
-            await dropFolderOntoTarget(row.dataset.id, drag);
+            await dropFolderOntoTarget(row.dataset.id, drag, placeAfter);
           else if (isFolderRow) await dropBookmarkIntoFolder(row.dataset.id, drag);
-          else if (drag.type === 'folder') await dropFolderOntoTarget(row.dataset.id, drag);
-          else await dropOntoRow(row, drag);
+          else if (drag.type === 'folder')
+            await dropFolderOntoTarget(row.dataset.id, drag, placeAfter);
+          else await dropOntoRow(row, drag, placeAfter);
         } else if (head) {
           await dropOntoGroup(head, drag);
         }

@@ -297,7 +297,14 @@
     document.addEventListener(
       'keydown',
       event => {
-        if (event.target !== input || event.key !== 'Enter' || event.isComposing) return;
+        if (
+          event.target !== input ||
+          event.key !== 'Enter' ||
+          event.isComposing ||
+          event.ctrlKey ||
+          event.metaKey
+        )
+          return;
         const query = input.value.trim();
         if (!query) return;
         if (submitSearch(input, select)) {

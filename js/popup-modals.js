@@ -49,6 +49,7 @@
         else if (restoreFocusTo && document.contains(restoreFocusTo)) restoreFocusTo.focus();
         resolve(v);
       };
+      const isDanger = opts.danger !== false;
       const onKey = e => {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -56,7 +57,7 @@
           done(false);
           return;
         }
-        if (e.key === 'Enter' && !(e.target.closest && e.target.closest('button'))) {
+        if (!isDanger && e.key === 'Enter' && !(e.target.closest && e.target.closest('button'))) {
           done(true);
         }
       };
@@ -73,7 +74,7 @@
           autofocus: false,
           restoreFocusTo
         });
-      yes.focus();
+      (isDanger ? no : yes).focus();
     });
   }
 

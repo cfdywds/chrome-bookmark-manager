@@ -299,8 +299,9 @@ function checkReleaseState() {
     } else {
       const remoteRecord = latestRemoteReleaseRecord(remoteRecords);
       const remoteTag = remoteRecord && remoteRecord.tag;
-      const historicalInvalid = remoteRecords
-        .filter(record => !isValidRemoteReleaseTag(record) && record.tag !== remoteTag);
+      const historicalInvalid = remoteRecords.filter(
+        record => !isValidRemoteReleaseTag(record) && record.tag !== remoteTag
+      );
       historicalInvalid.forEach(record => {
         print('warn', 'ℹ 历史远端 tag 异常，不阻止更高版本发布：' + remoteTagProblem(record));
       });
@@ -311,7 +312,7 @@ function checkReleaseState() {
       } else if (!localTag || compareVersions(remoteTag, localTag) > 0) {
         errors.push(
           '远端最新 tag ' +
-          remoteTag +
+            remoteTag +
             ' 高于本地 ' +
             (localTag || '无') +
             '；请先执行 git fetch --tags origin 并切换到正确发布基线'
@@ -423,8 +424,9 @@ async function release() {
     fail('发布版本 ' + version + ' 必须大于最新 tag ' + latest);
   }
 
-  runQualityChecks();
   const status = git(['status', '--short']);
+  if (status) fail('工作区存在未提交改动，请先提交或暂存后再执行发布：\n' + status);
+  runQualityChecks();
   const versions = currentVersions();
   let shouldPush = requestedPush;
   if (!requestedPush && !skipPrompts) {
@@ -441,7 +443,7 @@ async function release() {
       if (!allowLegacyInvalidTags) {
         fail(
           remoteTagProblem(remoteRecord) +
-          '；如已核实这是历史遗留问题，才可显式传入 --allow-legacy-invalid-tags 发布更高版本'
+            '；如已核实这是历史遗留问题，才可显式传入 --allow-legacy-invalid-tags 发布更高版本'
         );
       }
       print('warn', '⚠️ 已显式允许绕过历史异常的远端最新 tag：' + remoteTagProblem(remoteRecord));
@@ -472,7 +474,7 @@ async function release() {
 
   setVersions(version);
   releaseProgress.stage = 'versions-written';
-  git(['add', '-A']);
+  git(['add', 'manifest.json', 'package.json', 'package-lock.json']);
   releaseProgress.stage = 'changes-staged';
   const staged = git(['diff', '--cached', '--name-only']);
   if (!staged) fail('没有可提交的文件，发布已中止');
@@ -506,7 +508,9 @@ function showHelp() {
   console.log('  npm run release -- 1.0.1                # 指定版本，仍会交互确认');
   console.log('  npm run release -- 1.0.1 --push         # 指定版本并在确认后推送');
   console.log('  npm run release -- 1.0.1 --push --yes   # 自动确认；仅在 CI 等受控环境使用');
-  console.log('  npm run release -- 1.0.1 --push --allow-legacy-invalid-tags  # 仅在核实远端最新 tag 是历史遗留异常时使用');
+  console.log(
+    '  npm run release -- 1.0.1 --push --allow-legacy-invalid-tags  # 仅在核实远端最新 tag 是历史遗留异常时使用'
+  );
   console.log('  npm run check-version                   # 校验最新 tag 指向及版本文件一致性');
 }
 

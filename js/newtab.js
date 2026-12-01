@@ -9,8 +9,10 @@
   let search = '';
   let activeTag = '';
   let shown = 0;
-  const STEP = 200; // 每次「加载更多」数量
+  const FIRST_PAINT_COUNT = 36; // 首帧只渲染首屏可见数量，避免 200 个卡片 + favicon 同时解码掉帧
+  const STEP = 200; // 每次滚动/点击增量追加数量
   const INITIAL_TAG_SYNC_WAIT_MS = 1200;
+  const NT_SNAPSHOT_KEY = 'bmNewtabInstantSnapshot_v1';
 
   // ---- 视图模式 / 文件夹筛选 / 键盘导航状态 ----
   const NT_VIEW_KEY = 'bmNewtabView'; // 视图模式持久化键
@@ -19,6 +21,18 @@
   let viewMode = 'grid';
   let activeFolder = ''; // 文件夹筛选（folderTree.folderById 的 id）
   let kbIndex = -1; // 键盘高亮位置（当前渲染出的卡片/行序号）
+  let sortedItemsRef = null;
+  let sortedItemsCache = [];
+  let renderedTagsDataRef = null;
+  let renderedTagsActiveRef = null;
+  let renderedFoldersDataRef = null;
+  let renderedFoldersActiveRef = '';
+  let moreObserver = null;
+  let snapshotActive = false;
+  let snapshotFingerprint = '';
+  let snapshotShownCount = 0;
+  let snapshotSaveTimer = null;
+  let lastAppearanceRaw = null;
   const pendingHidden = new Map();
   const pendingDeletes = new Set();
   const completedDeletes = new Set();
@@ -44,6 +58,106 @@
   const NT_DEFAULT_BG = '#0f1117';
   const NT_WIDTHS = ['1080', '1440', '1720', '2560', 'auto'];
 
+  function readInstantSnapshot() {
+    try {
+      const raw = localStorage.getItem(NT_SNAPSHOT_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.v !== 1 || typeof parsed.cardsHtml !== 'string') return null;
+      return parsed;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function clearInstantSnapshot() {
+    snapshotActive = false;
+    snapshotFingerprint = '';
+    snapshotShownCount = 0;
+    clearTimeout(snapshotSaveTimer);
+    try {
+      localStorage.removeItem(NT_SNAPSHOT_KEY);
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function buildSnapshotFingerprint(list, tagged, hiddenCount, mode, total) {
+    const sample = list
+      .slice(0, FIRST_PAINT_COUNT)
+      .map(
+        it => it.id + '\u0001' + it.title + '\u0001' + it.url + '\u0001' + (it.tags || []).join(',')
+      )
+      .join('\u0002');
+    return `${mode}|${total}|${tagged}|${hiddenCount}|${list.length}|${sample}`;
+  }
+
+  function scheduleSaveSnapshot(list, tagged, hiddenCount, renderedCardsHtml) {
+    if (!DATA || hasActiveFilters()) return;
+    clearTimeout(snapshotSaveTimer);
+    snapshotSaveTimer = setTimeout(() => {
+      if (!DATA || hasActiveFilters()) return;
+      if (!list.length) {
+        clearInstantSnapshot();
+        return;
+      }
+      const grid = $('#ntGrid');
+      const tagsEl = $('#ntTags');
+      const countEl = $('#ntCount');
+      if (!grid || !tagsEl || !countEl) return;
+      const initialCount = Math.min(FIRST_PAINT_COUNT, list.length);
+      const cardsHtml =
+        typeof renderedCardsHtml === 'string'
+          ? renderedCardsHtml
+          : list.slice(0, initialCount).map(itemHtml).join('');
+      const payload = {
+        v: 1,
+        appearance: lastAppearanceRaw || {},
+        viewMode,
+        countText: countEl.textContent || '',
+        tagsHtml: tagsEl.innerHTML || '',
+        cardsHtml,
+        shownCount: initialCount,
+        isVirt: list.length > VIRTUALIZE_AT,
+        fingerprint: buildSnapshotFingerprint(list, tagged, hiddenCount, viewMode, DATA.total)
+      };
+      try {
+        localStorage.setItem(NT_SNAPSHOT_KEY, JSON.stringify(payload));
+      } catch (e) {
+        /* 存储配额不足时静默跳过 */
+      }
+    }, 0);
+  }
+
+  function restoreInstantSnapshot() {
+    const snap = readInstantSnapshot();
+    if (!snap) return false;
+    if (snap.appearance && snap.appearance.mode === 'disabled') {
+      clearInstantSnapshot();
+      return false;
+    }
+    if (snap.appearance) applyAppearance(snap.appearance);
+    setView(snap.viewMode, { persist: false, rerender: false });
+    const loading = $('#ntLoading');
+    const empty = $('#ntEmpty');
+    const grid = $('#ntGrid');
+    const tagsEl = $('#ntTags');
+    const countEl = $('#ntCount');
+    if (!grid || !snap.cardsHtml) return false;
+    if (loading) loading.classList.add('hidden');
+    if (empty) empty.classList.add('hidden');
+    if (countEl && snap.countText) countEl.textContent = snap.countText;
+    if (tagsEl && snap.tagsHtml) tagsEl.innerHTML = snap.tagsHtml;
+    grid.classList.toggle('is-list', viewMode === 'list');
+    grid.classList.toggle('is-virt', Boolean(snap.isVirt));
+    grid.innerHTML = snap.cardsHtml;
+    shown = snap.shownCount || 0;
+    snapshotActive = true;
+    snapshotFingerprint = snap.fingerprint || '';
+    snapshotShownCount = shown;
+    return true;
+  }
+
   function hexLuma(hex) {
     const h = String(hex || '').replace('#', '');
     if (!/^[0-9a-fA-F]{6}$/.test(h)) return 255; // 非法 → 当作亮色
@@ -54,15 +168,51 @@
     return 0.299 * r + 0.587 * g + 0.114 * b;
   }
 
+  function resolveDisabledRedirectUrl(rawUrl) {
+    const raw = String(rawUrl || '').trim();
+    if (!raw) return 'chrome://new-tab-page/';
+    if (/^about:blank$/i.test(raw)) return 'about:blank';
+    if (/^chrome:\/\/new-tab-page\/?$/i.test(raw)) return 'chrome://new-tab-page/';
+    try {
+      return window.BM.normalizeHttpUrl(raw).href;
+    } catch (e) {
+      return 'chrome://new-tab-page/';
+    }
+  }
+
   // 应用外观：注入 --nt-maxw 与主题标记；theme='auto' 时还原为系统（移除覆盖）
+  // 若 mode === 'disabled' 且发起跳转则返回 true，供 init 跳过后续书签扫描。
   function applyAppearance(raw) {
     raw = raw && typeof raw === 'object' ? raw : {};
+    if (typeof snapshotActive !== 'undefined') lastAppearanceRaw = raw;
     const mode = raw.mode || 'full';
     if (mode === 'disabled') {
-      const target = String(raw.redirectUrl || '').trim() || 'chrome://new-tab-page/';
+      if (typeof clearInstantSnapshot === 'function') clearInstantSnapshot();
+      const target = resolveDisabledRedirectUrl(raw.redirectUrl);
+      if (
+        target.startsWith('chrome://') &&
+        chrome.tabs &&
+        typeof chrome.tabs.update === 'function'
+      ) {
+        try {
+          const task = chrome.tabs.update({ url: target });
+          if (task && typeof task.catch === 'function') {
+            task.catch(() => {
+              try {
+                window.location.replace(target);
+              } catch (e2) {
+                /* ignore */
+              }
+            });
+          }
+          return true;
+        } catch (e) {
+          /* fallback to location.replace */
+        }
+      }
       try {
         window.location.replace(target);
-        return;
+        return true;
       } catch (e) {
         /* ignore */
       }
@@ -83,7 +233,7 @@
     // 2) 主题：先摘除旧标记与旧自定义底色，再按主题设置（变量由 CSS 维护）
     root.removeAttribute('data-nt-theme');
     root.style.removeProperty('--bg');
-    if (theme === 'auto') return; // 交给 @media (prefers-color-scheme)
+    if (theme === 'auto') return false; // 交给 @media (prefers-color-scheme)
 
     if (theme === 'custom') {
       root.style.setProperty('--bg', bg);
@@ -91,6 +241,7 @@
     } else {
       root.setAttribute('data-nt-theme', theme);
     }
+    return false;
   }
 
   function esc(s) {
@@ -175,54 +326,78 @@
     }
     const hasSearchTerm = Boolean(tagTerm || textTerms.length);
 
-    // 正常浏览与标签筛选隐藏书签；有效搜索条件才将匹配的隐藏项纳入结果。
-    let list = DATA.items.filter(it => hasSearchTerm || !it.hidden);
-    if (activeTag) list = list.filter(it => (it.tags || []).includes(activeTag));
-    if (hasSearchTerm) {
-      list = list.filter(it => {
-        // #标签前缀：精确匹配某个标签
-        if (tagTerm) {
-          if (!(it.tags || []).map(t => String(t).toLowerCase()).includes(tagTerm)) return false;
-        }
-        // 文本词：AND 匹配 hay
-        if (textTerms.length) {
-          const pinyinKws =
-            typeof BMPinyin !== 'undefined' && BMPinyin.toPinyinKeywords
-              ? BMPinyin.toPinyinKeywords(it.title || '')
-              : [];
-          const hay = (
-            (it.title || '') +
-            ' ' +
-            (it.url || '') +
-            ' ' +
-            (it.host || '') +
-            ' ' +
-            (it.tags || []).join(' ') +
-            (pinyinKws.length ? ' ' + pinyinKws.join(' ') : '')
-          ).toLowerCase();
-          if (!textTerms.every(t => hay.includes(t))) return false;
-        }
-        return true;
-      });
-    }
-    // 文件夹筛选：命中该文件夹及其全部后代文件夹中的书签
+    let folderIds = null;
     if (folderId) {
       const byId = (DATA.folderTree && DATA.folderTree.folderById) || new Map();
-      const ids = new Set([String(folderId)]);
+      folderIds = new Set([String(folderId)]);
       const pending = [String(folderId)];
       while (pending.length) {
         const node = byId.get(pending.pop());
         if (!node) continue;
         for (const child of node.childFolders || []) {
-          if (child && !ids.has(String(child.id))) {
-            ids.add(String(child.id));
+          if (child && !folderIds.has(String(child.id))) {
+            folderIds.add(String(child.id));
             pending.push(String(child.id));
           }
         }
       }
-      list = list.filter(it => ids.has(String(it.parentId)));
     }
-    return [...list].sort((a, b) => (b.dateAdded || 0) - (a.dateAdded || 0));
+
+    const useSortedCache = typeof sortedItemsCache !== 'undefined';
+    let source = DATA.items || [];
+    if (useSortedCache) {
+      if (sortedItemsRef !== source) {
+        sortedItemsRef = source;
+        sortedItemsCache = [...source].sort((a, b) => (b.dateAdded || 0) - (a.dateAdded || 0));
+      }
+      source = sortedItemsCache;
+    }
+
+    const result = [];
+    for (let i = 0; i < source.length; i++) {
+      const it = source[i];
+      if (!hasSearchTerm && it.hidden) continue;
+      if (activeTag && !(it.tags || []).includes(activeTag)) continue;
+      if (folderIds && !folderIds.has(String(it.parentId))) continue;
+      if (hasSearchTerm) {
+        if (tagTerm) {
+          if (!(it.tags || []).some(t => String(t).toLowerCase() === tagTerm)) continue;
+        }
+        if (textTerms.length) {
+          let hay = typeof it.searchHay === 'string' ? it.searchHay : '';
+          if (!hay) {
+            const pinyinStr =
+              it.pinyin !== undefined
+                ? it.pinyin
+                : (it.pinyin =
+                    typeof BMPinyin !== 'undefined' && BMPinyin.toPinyinKeywords
+                      ? BMPinyin.toPinyinKeywords(it.title || '').join(' ')
+                      : '');
+            hay = (
+              (it.title || '') +
+              ' ' +
+              (it.url || '') +
+              ' ' +
+              (it.host || '') +
+              ' ' +
+              (it.tags || []).join(' ') +
+              (pinyinStr ? ' ' + pinyinStr : '')
+            ).toLowerCase();
+            it.searchHay = hay;
+          }
+          let allMatch = true;
+          for (let j = 0; j < textTerms.length; j++) {
+            if (!hay.includes(textTerms[j])) {
+              allMatch = false;
+              break;
+            }
+          }
+          if (!allMatch) continue;
+        }
+      }
+      result.push(it);
+    }
+    return useSortedCache ? result : result.sort((a, b) => (b.dateAdded || 0) - (a.dateAdded || 0));
   }
 
   function renderTags() {
@@ -248,13 +423,21 @@
   }
 
   function cardHtml(it) {
-    const href = safeHttpUrl(it.url);
-    const favicon = faviconUrl(it.url);
+    const href = it._safeHref !== undefined ? it._safeHref : (it._safeHref = safeHttpUrl(it.url));
+    const favicon = !href
+      ? ''
+      : it._favUrl !== undefined
+        ? it._favUrl
+        : (it._favUrl = faviconUrl(href));
     const initial = esc((it.host || it.title || '?').trim().charAt(0).toUpperCase() || '?');
     // favicon 兜底底色：域名哈希出稳定色相，父元素以 CSS 变量传递（.nt-fav-fallback 不新增属性）
-    const seed = String(it.host || it.url || it.title || '');
-    let hue = 0;
-    for (let i = 0; i < seed.length; i += 1) hue = (hue * 31 + seed.charCodeAt(i)) % 360;
+    let hue = it._hue;
+    if (hue === undefined) {
+      const seed = String(it.host || it.url || it.title || '');
+      hue = 0;
+      for (let i = 0; i < seed.length; i += 1) hue = (hue * 31 + seed.charCodeAt(i)) % 360;
+      it._hue = hue;
+    }
     const tagList = it.tags || [];
     // 卡片高度自适应，标签全部展开（不折叠成「+N」）；列表视图列宽固定，仍保留 2 + 余数
     const chips = tagList.map(t => `<span class="nt-tag-chip">#${esc(t)}</span>`).join('');
@@ -281,12 +464,20 @@
   // 紧凑列表行：单行承载 标题 / 站点 / 目录 / 标签 四列，列宽固定保证跨行对齐，
   // 行高 28px（卡片 112px）；「找书签」的信息密度是列表视图存在的理由。
   function rowHtml(it) {
-    const href = safeHttpUrl(it.url);
-    const favicon = faviconUrl(it.url);
+    const href = it._safeHref !== undefined ? it._safeHref : (it._safeHref = safeHttpUrl(it.url));
+    const favicon = !href
+      ? ''
+      : it._favUrl !== undefined
+        ? it._favUrl
+        : (it._favUrl = faviconUrl(href));
     const initial = esc((it.host || it.title || '?').trim().charAt(0).toUpperCase() || '?');
-    const seed = String(it.host || it.url || it.title || '');
-    let hue = 0;
-    for (let i = 0; i < seed.length; i += 1) hue = (hue * 31 + seed.charCodeAt(i)) % 360;
+    let hue = it._hue;
+    if (hue === undefined) {
+      const seed = String(it.host || it.url || it.title || '');
+      hue = 0;
+      for (let i = 0; i < seed.length; i += 1) hue = (hue * 31 + seed.charCodeAt(i)) % 360;
+      it._hue = hue;
+    }
     const tagList = it.tags || [];
     // 列表列宽固定，标签最多 2 个 + 余数，避免撑破列宽导致跨行错位
     const chips =
@@ -355,12 +546,22 @@
         <button type="button" class="nt-action danger" data-nt-act="delete" data-tip="删除（30 天内可恢复）" aria-label="删除">${ICON('trash')}</button>`;
   }
 
+  function getItemById(id) {
+    if (!DATA || id == null) return null;
+    const key = String(id);
+    if (DATA.itemById && typeof DATA.itemById.get === 'function') {
+      const hit = DATA.itemById.get(key) || DATA.itemById.get(id);
+      if (hit) return hit;
+    }
+    return (DATA.items || []).find(entry => String(entry.id) === key) || null;
+  }
+
   // 首次触碰某张卡片时才把操作按钮写进 DOM；已注入过的直接返回。
   function ensureActions(wrap) {
     if (!wrap || wrap.dataset.actionsReady === '1') return;
     const box = wrap.querySelector('.nt-actions');
     if (!box) return;
-    const it = (DATA.items || []).find(x => String(x.id) === String(wrap.dataset.ntId));
+    const it = getItemById(wrap.dataset.ntId);
     if (!it) return;
     box.innerHTML = actionButtonsHtml(it);
     wrap.dataset.actionsReady = '1';
@@ -368,13 +569,37 @@
 
   function render() {
     // DATA 就绪前（首次 analyze 进行中）直接返回：打开新标签页后用户可以立刻在搜索框打字，
-    // 输入会触发 render（input 事件防抖 150ms），此时 DATA 仍为 null；analyze 完成后 init() 会再渲染一次
+    // 输入会触发 render（input 事件防抖），此时 DATA 仍为 null；analyze 完成后 init() 会再渲染一次
     if (!DATA) return;
-    renderTags();
-    renderFolders();
+    const filtering = hasActiveFilters();
     const list = filtered(activeFolder);
+    const tagged =
+      DATA.tagView && typeof DATA.tagView.taggedItemCount === 'number'
+        ? DATA.tagView.taggedItemCount
+        : DATA.items.filter(i => (i.tags || []).length).length;
+    const hiddenCount = (DATA.tagView && DATA.tagView.hiddenItemCount) || 0;
+    const currentFingerprint = !filtering
+      ? buildSnapshotFingerprint(list, tagged, hiddenCount, viewMode, DATA.total)
+      : '';
+    const keepInstantSnapshot =
+      snapshotActive && !filtering && currentFingerprint === snapshotFingerprint;
+    snapshotActive = false;
+
+    if (keepInstantSnapshot) {
+      renderedTagsDataRef = DATA;
+      renderedTagsActiveRef = activeTag;
+    } else if (renderedTagsDataRef !== DATA || renderedTagsActiveRef !== activeTag) {
+      renderedTagsDataRef = DATA;
+      renderedTagsActiveRef = activeTag;
+      renderTags();
+    }
+    if (renderedFoldersDataRef !== DATA || renderedFoldersActiveRef !== activeFolder) {
+      renderedFoldersDataRef = DATA;
+      renderedFoldersActiveRef = activeFolder;
+      renderFolders();
+    }
+
     const grid = $('#ntGrid');
-    const more = $('#ntMore');
     const empty = $('#ntEmpty');
     const loading = $('#ntLoading');
     if (loading) loading.classList.add('hidden');
@@ -383,7 +608,6 @@
     // >200 条时启用 content-visibility（零依赖虚拟化，Chrome 原生支持）
     grid.classList.toggle('is-virt', list.length > VIRTUALIZE_AT);
     // 搜索/标签/文件夹筛选时在搜索框内实时显示结果数与「清除筛选」入口（吸顶区始终可见）
-    const filtering = hasActiveFilters();
     const resultCount = $('#ntResultCount');
     if (resultCount) {
       resultCount.classList.toggle('hidden', !filtering);
@@ -397,11 +621,11 @@
     if (filterClear) filterClear.classList.toggle('hidden', !scopedFiltering);
     const searchClear = $('#ntClear');
     if (searchClear) searchClear.classList.toggle('hidden', !search || scopedFiltering);
-    const tagged = DATA.items.filter(i => (i.tags || []).length).length;
     $('#ntCount').textContent = DATA.total + ' 个书签 · ' + tagged + ' 已打标';
     if (!list.length) {
       grid.innerHTML = '';
-      more.innerHTML = '';
+      shown = 0;
+      updateMore([]);
       kbIndex = -1;
       grid.removeAttribute('aria-activedescendant');
       empty.classList.remove('hidden');
@@ -412,13 +636,31 @@
         emptyDesc.textContent = activeFolder
           ? '当前文件夹下没有符合筛选条件的书签，换个文件夹或清空筛选条件'
           : '换个关键词，或清空筛选条件';
+      if (!filtering) clearInstantSnapshot();
       return;
     }
     empty.classList.add('hidden');
-    shown = Math.min(STEP, list.length);
-    grid.innerHTML = list.slice(0, shown).map(itemHtml).join('');
+    if (keepInstantSnapshot) {
+      // 首屏快照与真实数据一致：保留已绘制卡片与图标，避免二次 innerHTML 引起的闪屏
+      shown = Math.min(snapshotShownCount || FIRST_PAINT_COUNT, list.length);
+      syncKbHighlight();
+      updateMore(list);
+      return;
+    }
+    shown = Math.min(FIRST_PAINT_COUNT, list.length);
+    const cardsHtml = list.slice(0, shown).map(itemHtml).join('');
+    grid.innerHTML = cardsHtml;
     syncKbHighlight();
     updateMore(list);
+    if (!filtering) scheduleSaveSnapshot(list, tagged, hiddenCount, cardsHtml);
+  }
+
+  function renderPreservingScroll() {
+    const y = typeof window !== 'undefined' ? window.scrollY : 0;
+    render();
+    if (y > 0 && typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo(0, y);
+    }
   }
 
   // 是否存在任一筛选条件（搜索词 / 标签 / 文件夹）
@@ -607,10 +849,13 @@
   function kbMove(delta) {
     const wraps = cardsInGrid();
     if (!wraps.length) return;
-    wraps.forEach(wrap => {
-      wrap.classList.remove('kb-active');
-      wrap.setAttribute('aria-selected', 'false');
-    });
+    const grid = $('#ntGrid');
+    if (grid) {
+      grid.querySelectorAll('.nt-card-wrap.kb-active').forEach(wrap => {
+        wrap.classList.remove('kb-active');
+        wrap.setAttribute('aria-selected', 'false');
+      });
+    }
     kbIndex = kbIndex < 0 ? (delta > 0 ? 0 : wraps.length - 1) : kbIndex + delta;
     if (kbIndex < 0) kbIndex = 0;
     if (kbIndex > wraps.length - 1) kbIndex = wraps.length - 1;
@@ -623,20 +868,22 @@
 
   function kbClear() {
     if (kbIndex < 0) return;
-    cardsInGrid().forEach(wrap => {
-      wrap.classList.remove('kb-active');
-      wrap.setAttribute('aria-selected', 'false');
-    });
-    kbIndex = -1;
     const grid = $('#ntGrid');
-    if (grid) grid.removeAttribute('aria-activedescendant');
+    if (grid) {
+      grid.querySelectorAll('.nt-card-wrap.kb-active').forEach(wrap => {
+        wrap.classList.remove('kb-active');
+        wrap.setAttribute('aria-selected', 'false');
+      });
+      grid.removeAttribute('aria-activedescendant');
+    }
+    kbIndex = -1;
   }
 
   function kbTarget() {
     const wrap = cardsInGrid()[kbIndex];
     if (!wrap) return null;
     const id = wrap.dataset.ntId || wrap.id.replace('nt-card-', '');
-    const it = (DATA.items || []).find(x => String(x.id) === String(id));
+    const it = getItemById(id);
     return it ? { it, wrap } : null;
   }
 
@@ -654,6 +901,10 @@
   }
 
   function updateMore(list) {
+    if (moreObserver) {
+      moreObserver.disconnect();
+      moreObserver = null;
+    }
     const more = $('#ntMore');
     if (list.length <= shown) {
       more.innerHTML = '';
@@ -662,14 +913,27 @@
     const btn = document.createElement('button');
     btn.className = 'btn small';
     btn.textContent = `加载更多（${shown}/${list.length}）`;
-    btn.onclick = () => {
+    const loadNextBatch = () => {
       const next = Math.min(shown + STEP, list.length);
+      if (next <= shown) return;
       $('#ntGrid').insertAdjacentHTML('beforeend', list.slice(shown, next).map(itemHtml).join(''));
       shown = next;
       updateMore(list);
     };
+    btn.onclick = loadNextBatch;
     more.innerHTML = '';
     more.appendChild(btn);
+    if (typeof IntersectionObserver === 'function') {
+      moreObserver = new IntersectionObserver(
+        entries => {
+          if (entries.some(entry => entry.isIntersecting)) {
+            loadNextBatch();
+          }
+        },
+        { rootMargin: '400px 0px' }
+      );
+      moreObserver.observe(btn);
+    }
   }
 
   // 打开侧边栏管理面板（需要用户手势）
@@ -693,7 +957,9 @@
   // 兜底入口：不经过 side panel，直接以标签页打开管理界面。
   // 侧边栏空白属于 Chromium 的平台行为，任何面板内部的兜底都救不了，这条路径保证进得去。
   function openManagerTab(hash) {
-    const url = chrome.runtime.getURL(PANEL_PATH) + (hash || '');
+    // 直接作为 click 事件监听器绑定时首参会是 PointerEvent/MouseEvent，只拼接字符串 hash
+    const suffix = typeof hash === 'string' ? hash : '';
+    const url = chrome.runtime.getURL(PANEL_PATH) + suffix;
     const fallback = () => window.open(url, '_blank', 'noopener');
     try {
       const task = chrome.tabs.create({ url });
@@ -805,7 +1071,7 @@
     search = searchInput.value.trim().toLowerCase();
     $('#ntClear').classList.toggle('hidden', !search);
     clearTimeout(timer);
-    timer = setTimeout(render, 150);
+    timer = setTimeout(render, 80);
   });
   $('#ntClear').addEventListener('click', () => {
     search = '';
@@ -813,11 +1079,14 @@
     $('#ntClear').classList.add('hidden');
     render();
   });
-  // 键盘：回车直接打开第一条（网格 / 列表通用）
+  // 键盘：Ctrl/⌘+Enter 直接打开第一条匹配书签；普通非空回车交给网页搜索引擎
   searchInput.addEventListener('keydown', e => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       const first = document.querySelector('#ntGrid .nt-card, #ntGrid .nt-row-link');
-      if (first) first.click();
+      if (first) {
+        e.preventDefault();
+        first.click();
+      }
       return;
     }
     // ↓：从搜索框进入结果列表（焦点交给网格，后续 j/k / ↑↓ 由全局键盘导航处理），
@@ -1083,7 +1352,7 @@
     e.preventDefault(); // 阻止冒泡到卡片（避免打开 URL）
     e.stopPropagation();
     const id = btn.closest('.nt-actions').dataset.id;
-    const it = (DATA.items || []).find(x => String(x.id) === String(id));
+    const it = getItemById(id);
     if (!it) return;
     const act = btn.dataset.ntAct;
     if (act === 'copy') {
@@ -1144,6 +1413,7 @@
       yes.className = 'btn ' + (opts.danger === false ? 'primary' : 'danger');
       wrap.classList.remove('hidden');
       // 焦点陷阱 / Escape 收敛到共享原语（js/ui.js）；无 UI 时退回原生焦点管理
+      const isDanger = opts.danger !== false;
       const release = window.UI
         ? window.UI.focusTrap(wrap, { onEscape: () => done(false), autofocus: false })
         : null;
@@ -1152,7 +1422,7 @@
           if (!window.UI) done(false); // 有 UI 时 Escape 由焦点陷阱的 onEscape 处理
           return;
         }
-        if (e.key === 'Enter' && e.target !== yes && e.target !== no) done(true);
+        if (!isDanger && e.key === 'Enter' && e.target !== yes && e.target !== no) done(true);
       };
       const onWrapClick = e => {
         if (e.target === wrap) done(false);
@@ -1171,7 +1441,7 @@
       no.onclick = () => done(false);
       document.addEventListener('keydown', onKey);
       wrap.addEventListener('click', onWrapClick);
-      yes.focus();
+      (isDanger ? no : yes).focus();
     });
   }
 
@@ -1204,6 +1474,9 @@
     folderTreeRef = null;
     folderSignature = '';
     folderRenderKey = '';
+    sortedItemsRef = null;
+    renderedTagsDataRef = null;
+    renderedFoldersDataRef = null;
   }
 
   function clearDeleteViewState(id) {
@@ -1253,20 +1526,49 @@
     const itemId = String(it.id);
     const pending = pendingHidden.get(itemId);
     if (pending) return pending.then(() => setHiddenOptimistic(it, nextHidden));
-    const previous = !!it.hidden;
-    it.hidden = nextHidden;
-    render();
-    const task = window.BM.toggleHidden(it.id, it.key, nextHidden)
+    const siblings = (it.key && DATA && DATA.itemsByUrlKey && DATA.itemsByUrlKey.get(it.key)) || [
+      it
+    ];
+    const relatedIds = siblings.map(item => item.id);
+    const prevStates = siblings.map(item => [item, !!item.hidden]);
+    const adjustHiddenState = targetHidden => {
+      let delta = 0;
+      siblings.forEach(item => {
+        const was = !!item.hidden;
+        if (was !== !!targetHidden) delta += targetHidden ? 1 : -1;
+        item.hidden = targetHidden;
+      });
+      if (delta && DATA && DATA.tagView) {
+        DATA.tagView.hiddenItemCount = Math.max(0, (DATA.tagView.hiddenItemCount || 0) + delta);
+      }
+      renderedTagsDataRef = null;
+      renderedFoldersDataRef = null;
+    };
+    adjustHiddenState(nextHidden);
+    renderPreservingScroll();
+    const task = window.BM.toggleHidden(it.id, it.key, nextHidden, relatedIds)
       .then(actual => {
         if (actual !== nextHidden) {
-          it.hidden = actual;
-          render();
+          adjustHiddenState(actual);
+          renderPreservingScroll();
         }
         return actual;
       })
       .catch(error => {
-        it.hidden = previous;
-        render();
+        let rollbackDelta = 0;
+        prevStates.forEach(([item, was]) => {
+          if (!!item.hidden !== was) rollbackDelta += was ? 1 : -1;
+          item.hidden = was;
+        });
+        if (rollbackDelta && DATA && DATA.tagView) {
+          DATA.tagView.hiddenItemCount = Math.max(
+            0,
+            (DATA.tagView.hiddenItemCount || 0) + rollbackDelta
+          );
+        }
+        renderedTagsDataRef = null;
+        renderedFoldersDataRef = null;
+        renderPreservingScroll();
         throw error;
       });
     let tracked;
@@ -1293,7 +1595,7 @@
         (DATA && DATA.itemById && DATA.itemById.get && DATA.itemById.get(String(it.id))) ||
         ((DATA && DATA.items) || []).find(entry => String(entry.id) === String(it.id));
       if (liveItem) removeDeletedItemFromData(liveItem);
-      render();
+      renderPreservingScroll();
 
       // 拿一下父级信息（回收站需要 parentId/title 等）
       const bm = it.parentId ? null : await chrome.bookmarks.get(it.id).catch(() => null);
@@ -1334,9 +1636,10 @@
                 const reason = (r.failed[0] && r.failed[0].error) || '该记录可能已被永久删除';
                 showToast('恢复失败：' + reason, true);
               }
-              DATA = await window.BMAnalyzer.analyze();
+              DATA = await window.BMAnalyzer.analyze({ light: true });
               applyPendingDeletes();
-              render();
+              renderPreservingScroll();
+              scheduleSearchIndexWarmup(DATA);
             } catch (err) {
               showToast('恢复失败：' + (err.message || err), true);
             }
@@ -1365,9 +1668,10 @@
       // 回收站预写或原生删除失败时，原书签仍可能存在；重新分析可恢复完整索引。
       clearDeleteViewState(it.id);
       try {
-        DATA = await window.BMAnalyzer.analyze();
+        DATA = await window.BMAnalyzer.analyze({ light: true });
         applyPendingDeletes();
-        render();
+        renderPreservingScroll();
+        scheduleSearchIndexWarmup(DATA);
       } catch {
         /* 回滚失败时保留当前视图，错误提示仍会告知用户 */
       }
@@ -1468,19 +1772,30 @@
           await chrome.bookmarks.update(it.id, { title: newTitle });
         if (newUrl && newUrl !== it.url) {
           const normalizedUrl = window.BM.normalizeHttpUrl(newUrl).href;
+          const oldKey = window.BM.urlKey ? window.BM.urlKey(it.url) : '';
+          const hasOtherSameOldUrl = Boolean(
+            oldKey &&
+            DATA &&
+            DATA.itemsByUrlKey &&
+            (DATA.itemsByUrlKey.get(oldKey) || []).some(item => String(item.id) !== String(it.id))
+          );
           await chrome.bookmarks.update(it.id, { url: normalizedUrl });
+          if (window.BM.migrateHiddenUrl) {
+            await window.BM.migrateHiddenUrl(it.id, it.url, normalizedUrl, hasOtherSameOldUrl);
+          }
           await window.BM.migrateTagSyncUrl(it.id, it.url, normalizedUrl);
         }
         await window.BM.setTags(it.id, newTags);
-        DATA = await window.BMAnalyzer.analyze();
+        DATA = await window.BMAnalyzer.analyze({ light: true });
         applyPendingDeletes();
-        render();
+        renderPreservingScroll();
+        scheduleSearchIndexWarmup(DATA);
         showToast('已保存 ✓');
       } catch (e) {
         showToast('保存失败：' + (e.message || e), true);
       }
     };
-    wrap.querySelector('[data-edit-act="cancel"]').onclick = () => render();
+    wrap.querySelector('[data-edit-act="cancel"]').onclick = () => renderPreservingScroll();
   }
 
   // 编辑器内单条 AI 打标：与主界面同一套 lib.js 能力（固定标签池 + 隐私脱敏 + 高敏站点保护）
@@ -1572,6 +1887,16 @@
     showToast('标签已填入，点「保存」生效 ✓');
   }
 
+  function scheduleSearchIndexWarmup(targetData) {
+    if (
+      targetData &&
+      window.BMAnalyzer &&
+      typeof window.BMAnalyzer.warmSearchIndex === 'function'
+    ) {
+      window.BMAnalyzer.warmSearchIndex(targetData, () => DATA === targetData);
+    }
+  }
+
   // 实时同步：侧边栏里隐藏/打标/收敛标签后，已打开的 New Tab 自动刷新（防抖 300ms）
   let syncTimer = null;
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -1584,7 +1909,7 @@
     if (changes[NT_VIEW_KEY]) {
       setView(changes[NT_VIEW_KEY].newValue, { persist: false });
     }
-    const keys = ['bmTags', 'bmHiddenIds', 'bmFixedTags', 'bmTagRules'];
+    const keys = ['bmTags', 'bmHiddenIds', 'bmHiddenUrls', 'bmFixedTags', 'bmTagRules'];
     if (!keys.some(k => changes[k])) return;
     clearTimeout(syncTimer);
     syncTimer = setTimeout(async () => {
@@ -1593,16 +1918,17 @@
         window.BM.invalidateHiddenIds && window.BM.invalidateHiddenIds();
         window.BM.invalidateFixedTags && window.BM.invalidateFixedTags();
         window.BM.invalidateTagRules && window.BM.invalidateTagRules();
-        DATA = await window.BMAnalyzer.analyze();
+        DATA = await window.BMAnalyzer.analyze({ light: true });
         applyPendingDeletes();
-        render();
+        renderPreservingScroll();
+        scheduleSearchIndexWarmup(DATA);
       } catch (e) {
         /* 忽略同步失败 */
       }
     }, 300);
   });
 
-  // 初始化：加载配置 + 分析书签
+  // 初始化：同步恢复首屏快照 + 并行读取外观配置与轻量书签分析；云端标签同步完全延后至首屏之后
   (async function init() {
     // 统一 tooltip（data-tip）由共享原语 js/ui.js 绑定
     if (window.UI) UI.initTooltip();
@@ -1612,65 +1938,74 @@
     } catch (e) {
       /* noop */
     }
-    const tagConfigurationTask = window.BM.initializeSyncedTagConfiguration()
-      .then(changed => ({ changed: !!changed, failed: false }))
-      .catch(() => ({ changed: false, failed: true }));
-    await waitForInitialTagSync(tagConfigurationTask);
-    // 应用外观配置（宽度/主题/自定义背景）——最先执行，避免闪烁
+    // 第一毫秒即同步恢复本地首屏快照，绕过异步 storage / getTree 等待（0 骨架等待）
+    restoreInstantSnapshot();
+    const appearanceTask = chrome.storage.local
+      .get([NT_APPEARANCE_KEY, NT_VIEW_KEY])
+      .catch(() => ({}));
+    const analyzeTask = window.BMAnalyzer.analyze({ light: true });
+    analyzeTask.catch(() => {});
+    // 先校验外观配置（关闭接管时立刻跳走并清理快照）
     try {
-      const r = await chrome.storage.local.get(NT_APPEARANCE_KEY);
-      applyAppearance(r[NT_APPEARANCE_KEY]);
-    } catch (e) {
-      /* 保持默认外观 */
-    }
-    // 视图模式（卡片网格 / 紧凑列表，默认卡片）
-    try {
-      const r = await chrome.storage.local.get(NT_VIEW_KEY);
+      const r = await appearanceTask;
+      if (applyAppearance(r[NT_APPEARANCE_KEY])) return;
       setView(r[NT_VIEW_KEY], { persist: false, rerender: false });
     } catch (e) {
-      /* 默认卡片视图 */
+      /* 保持默认外观与视图 */
     }
     try {
-      await window.BM.loadTags();
-    } catch (e) {
-      /* 无标签 */
-    }
-    try {
-      await window.BM.loadFixedTags();
-    } catch (e) {
-      /* 默认池 */
-    }
-    try {
-      await window.BM.loadTagRules();
-    } catch (e) {
-      /* 无自定义规则 */
-    }
-    try {
-      DATA = await window.BMAnalyzer.analyze();
+      DATA = await analyzeTask;
       applyPendingDeletes();
       render();
       // 兜底：早期尝试全部失败时（例如窗口尚未激活），数据就绪后再聚焦一次；
       // 若已聚焦成功或用户已开始操作，focusSearch 内部会直接返回，不会抢焦点
       focusSearch();
+      scheduleSearchIndexWarmup(DATA);
     } catch (e) {
-      const loading = $('#ntLoading');
-      if (loading) loading.classList.add('hidden');
-      $('#ntEmpty').classList.remove('hidden');
-      $('#ntEmptyTitle').textContent = '读取书签失败';
-      $('#ntEmptyDesc').textContent = (e && e.message) || String(e);
+      if (!snapshotActive) {
+        const loading = $('#ntLoading');
+        if (loading) loading.classList.add('hidden');
+        $('#ntEmpty').classList.remove('hidden');
+        $('#ntEmptyTitle').textContent = '读取书签失败';
+        $('#ntEmptyDesc').textContent = (e && e.message) || String(e);
+      }
       console.error('[书签管家] newtab 初始化失败', e);
     }
-    // 首屏已展示后再做一次标签拉取。初始化任务若仍在后台队列中，完成后会在此继续。
-    void tagConfigurationTask
-      .then(async result => {
-        if (result.failed) return;
-        const changed = await window.BM.pullTagsFromCloud();
-        if (!changed || !DATA) return;
-        window.BM.invalidateTags && window.BM.invalidateTags();
-        DATA = await window.BMAnalyzer.analyze();
-        applyPendingDeletes();
-        render();
-      })
-      .catch(() => {});
+    // 首屏完全就绪后错峰执行云端配置与标签拉取，避免启动瞬间唤醒 Service Worker 抢占主线程与存储锁
+    setTimeout(() => {
+      const tagConfigurationTask = window.BM.initializeSyncedTagConfiguration()
+        .then(changed => ({ changed: !!changed, failed: false }))
+        .catch(() => ({ changed: false, failed: true }));
+      let appliedConfigChange = false;
+      void (async () => {
+        const waitResult = await waitForInitialTagSync(tagConfigurationTask);
+        if (waitResult && waitResult.changed && DATA && !appliedConfigChange) {
+          appliedConfigChange = true;
+          window.BM.invalidateFixedTags && window.BM.invalidateFixedTags();
+          window.BM.invalidateTagRules && window.BM.invalidateTagRules();
+          window.BM.invalidateTags && window.BM.invalidateTags();
+          DATA = await window.BMAnalyzer.analyze({ light: true });
+          applyPendingDeletes();
+          renderPreservingScroll();
+          scheduleSearchIndexWarmup(DATA);
+        }
+      })().catch(() => {});
+      void tagConfigurationTask
+        .then(async result => {
+          if (result.failed) return;
+          const changed = await window.BM.pullTagsFromCloud();
+          if (!changed && (!result.changed || appliedConfigChange)) return;
+          if (!DATA) return;
+          if (result.changed) appliedConfigChange = true;
+          window.BM.invalidateFixedTags && window.BM.invalidateFixedTags();
+          window.BM.invalidateTagRules && window.BM.invalidateTagRules();
+          window.BM.invalidateTags && window.BM.invalidateTags();
+          DATA = await window.BMAnalyzer.analyze({ light: true });
+          applyPendingDeletes();
+          renderPreservingScroll();
+          scheduleSearchIndexWarmup(DATA);
+        })
+        .catch(() => {});
+    }, 80);
   })();
 })();

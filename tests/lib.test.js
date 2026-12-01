@@ -1738,3 +1738,197 @@ describe('storage 版本迁移管线 (v4 与隐藏双键收敛)', () => {
     }
   });
 });
+
+describe('隐藏书签双键、缓存并发与改址迁移', () => {
+  it('并发 loadHiddenIds 返回过期快照时，不会反盖刚完成的 toggleHidden 内存缓存', async () => {
+    const previousChrome = globalThis.chrome;
+    const store = { bmHiddenIds: [], bmHiddenUrls: [] };
+    let getCount = 0;
+    let releaseFirstGet;
+    const firstGetGate = new Promise(resolve => {
+      releaseFirstGet = resolve;
+    });
+
+    globalThis.chrome = {
+      runtime: { sendMessage: vi.fn().mockResolvedValue({ ok: true }) },
+      storage: {
+        local: {
+          get: vi.fn(async keys => {
+            getCount++;
+            if (getCount === 1) {
+              // 模拟首次 loadHiddenIds 卡在读盘：读到了操作前的空快照
+              const stale = { bmHiddenIds: [], bmHiddenUrls: [] };
+              await firstGetGate;
+              return stale;
+            }
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.map(k => [k, store[k]]));
+          }),
+          set: vi.fn(async patch => Object.assign(store, patch))
+        }
+      }
+    };
+
+    try {
+      BM.invalidateHiddenIds();
+      const loadTask = BM.loadHiddenIds();
+      // 首次 loadHiddenIds 挂起期间，用户触发隐藏写盘并更新内存快照
+      await vi.waitFor(() => expect(getCount).toBe(1));
+      await BM.toggleHidden('b-race', 'race.example/p', true);
+      expect(BM.isHidden('b-race', 'race.example/p')).toBe(true);
+
+      // 放行过期读盘返回：不能将缓存回退为空集合
+      releaseFirstGet();
+      await loadTask;
+      expect(BM.isHidden('b-race', 'race.example/p')).toBe(true);
+    } finally {
+      if (previousChrome === undefined) delete globalThis.chrome;
+      else globalThis.chrome = previousChrome;
+    }
+  });
+
+  it('loadHiddenIds 对 bmHiddenUrls 做小写裁剪归一化', async () => {
+    const previousChrome = globalThis.chrome;
+    const store = {
+      bmHiddenIds: ['h1'],
+      bmHiddenUrls: [' EXAMPLE.COM/CasePath ']
+    };
+    globalThis.chrome = {
+      runtime: { sendMessage: vi.fn().mockResolvedValue({ ok: true }) },
+      storage: {
+        local: {
+          get: vi.fn(async () => ({ ...store })),
+          set: vi.fn()
+        }
+      }
+    };
+
+    try {
+      BM.invalidateHiddenIds();
+      const urls = await BM.loadHiddenUrls();
+      expect(urls.has('example.com/casepath')).toBe(true);
+      expect(BM.isHidden('new-id', 'example.com/casepath')).toBe(true);
+    } finally {
+      if (previousChrome === undefined) delete globalThis.chrome;
+      else globalThis.chrome = previousChrome;
+    }
+  });
+
+  it('同址存在重复书签时，传入 relatedIds 取消隐藏会同步清理所有同址 ID 避免回弹', async () => {
+    const previousChrome = globalThis.chrome;
+    const store = {
+      bmHiddenIds: ['dup-a'],
+      bmHiddenUrls: ['dup.example/page']
+    };
+    globalThis.chrome = {
+      runtime: { sendMessage: vi.fn().mockResolvedValue({ ok: true }) },
+      storage: {
+        local: {
+          get: vi.fn(async () => ({ ...store })),
+          set: vi.fn(async patch => Object.assign(store, patch))
+        }
+      }
+    };
+
+    try {
+      const actual = await BM.toggleHidden('dup-b', 'dup.example/page', false, ['dup-a', 'dup-b']);
+      expect(actual).toBe(false);
+      expect(store.bmHiddenIds).toEqual([]);
+      expect(store.bmHiddenUrls).toEqual([]);
+      expect(BM.isHidden('dup-a', 'dup.example/page')).toBe(false);
+      expect(BM.isHidden('dup-b', 'dup.example/page')).toBe(false);
+    } finally {
+      if (previousChrome === undefined) delete globalThis.chrome;
+      else globalThis.chrome = previousChrome;
+    }
+  });
+
+  it('migrateHiddenUrl 在编辑改址时迁移 URL 键，仅无同旧网址残留书签时清理旧键', async () => {
+    const previousChrome = globalThis.chrome;
+    const store = {
+      bmHiddenIds: ['edit-1'],
+      bmHiddenUrls: ['old.example/path', 'keep.example/shared']
+    };
+    globalThis.chrome = {
+      runtime: { sendMessage: vi.fn().mockResolvedValue({ ok: true }) },
+      storage: {
+        local: {
+          get: vi.fn(async () => ({ ...store })),
+          set: vi.fn(async patch => Object.assign(store, patch))
+        }
+      }
+    };
+
+    try {
+      // 无其他同旧址书签：删除 old.example/path，迁入 new.example/path
+      const moved1 = await BM.migrateHiddenUrl(
+        'edit-1',
+        'https://old.example/path',
+        'https://new.example/path',
+        false
+      );
+      expect(moved1).toBe(true);
+      expect(store.bmHiddenUrls).not.toContain('old.example/path');
+      expect(store.bmHiddenUrls).toContain('new.example/path');
+
+      // 若仍有其他书签使用 keep.example/shared：保留旧键并追加新键
+      const moved2 = await BM.migrateHiddenUrl(
+        'edit-2',
+        'https://keep.example/shared',
+        'https://new2.example/path',
+        true
+      );
+      expect(moved2).toBe(true);
+      expect(store.bmHiddenIds).toContain('edit-2');
+      expect(store.bmHiddenUrls).toContain('keep.example/shared');
+      expect(store.bmHiddenUrls).toContain('new2.example/path');
+    } finally {
+      if (previousChrome === undefined) delete globalThis.chrome;
+      else globalThis.chrome = previousChrome;
+    }
+  });
+
+  it('preloadAnalysisConfig 将配置与隐藏状态合并为单次存储读取，且读盘期间失效不被旧快照反盖', async () => {
+    const previousChrome = globalThis.chrome;
+    const get = vi.fn(async () => ({
+      bmTags: { b1: ['前端'] },
+      bmFixedTags: ['前端', '其他'],
+      bmTagRules: { domain: { 'example.com': ['前端'] }, keyword: {} },
+      bmHiddenIds: ['h1'],
+      bmHiddenUrls: ['hidden.example/']
+    }));
+    globalThis.chrome = {
+      storage: { local: { get } }
+    };
+
+    try {
+      BM.invalidateTags();
+      BM.invalidateFixedTags();
+      BM.invalidateTagRules();
+      BM.invalidateHiddenIds();
+
+      const loaded = await BM.preloadAnalysisConfig();
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(loaded.tags).toEqual({ b1: ['前端'] });
+      expect(BM.isHidden('h1', 'hidden.example/')).toBe(true);
+
+      // 验证 getBookmarkMetadata 一次解析与 detectSensitive 结果完全一致
+      const urls = [
+        ['https://accounts.example.com/oauth', '登录'],
+        ['https://bank.example.com/home', '网银'],
+        ['https://example.com/cb#?access_token=abc', '回调'],
+        ['https://developer.mozilla.org/zh-CN/docs', 'MDN'],
+        ['not-a-valid-url', '无效']
+      ];
+      urls.forEach(([u, t]) => {
+        const meta = BM.getBookmarkMetadata(u, t);
+        expect(meta.sensitive).toEqual(BM.detectSensitive('', u, t));
+        const light = BM.getBookmarkLightMetadata(u);
+        expect(light).toEqual({ host: meta.host, key: meta.key });
+      });
+    } finally {
+      if (previousChrome === undefined) delete globalThis.chrome;
+      else globalThis.chrome = previousChrome;
+    }
+  });
+});

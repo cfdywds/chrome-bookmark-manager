@@ -42,6 +42,7 @@ let pendingTagConfigurationSaveCount = 0;
 let modelFetchIntent = 0;
 // 模型下拉（自定义 combobox）：按 (provider|baseUrl|apiKey) 会话内缓存已拉取模型列表
 const modelListCache = new Map();
+const fetchedModelKeys = new Set();
 let modelComboOpen = false;
 let modelComboActiveIndex = -1;
 let modelAutoFetchTimer = null;
@@ -137,12 +138,14 @@ function confirmDialog(opts) {
     const onWrapClick = event => {
       if (event.target === wrap) done(false);
     };
+    const isDanger = opts.danger !== false;
     const onKey = event => {
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
         done(false);
       } else if (
+        !isDanger &&
         event.key === 'Enter' &&
         !(event.target.closest && event.target.closest('button'))
       ) {
@@ -162,7 +165,7 @@ function confirmDialog(opts) {
         restoreFocusTo
       });
     }
-    yes.focus();
+    (isDanger ? no : yes).focus();
   });
 }
 
@@ -200,6 +203,17 @@ function fillNtAppearance(raw) {
   ntBgRowVisible(themeEl ? themeEl.value === 'custom' : false);
 }
 
+function normalizeNtRedirectUrl(rawUrl) {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return '';
+  if (/^about:blank$/i.test(raw)) return 'about:blank';
+  if (/^chrome:\/\/new-tab-page\/?$/i.test(raw)) return 'chrome://new-tab-page/';
+  if (/^[a-z][a-z\d+.-]*:/i.test(raw) && !/^https?:/i.test(raw)) {
+    throw new Error('跳转网址仅支持 http(s)://、about:blank 或 chrome://new-tab-page/');
+  }
+  return BM.normalizeHttpUrl(raw).href;
+}
+
 function ntAppearanceValue() {
   const hex = $('#setNtBgHex').value.trim();
   const mode = ($('#setNtMode') && $('#setNtMode').value) || 'full';
@@ -215,7 +229,12 @@ function ntAppearanceValue() {
 
 async function persistNtAppearance(msg) {
   try {
-    await chrome.storage.local.set({ [NT_APPEARANCE_KEY]: ntAppearanceValue() });
+    const value = ntAppearanceValue();
+    if (value.mode === 'disabled' || value.redirectUrl) {
+      value.redirectUrl = normalizeNtRedirectUrl(value.redirectUrl);
+    }
+    await chrome.storage.local.set({ [NT_APPEARANCE_KEY]: value });
+    setNtMsg('', '');
     if (msg) notifySaved(msg);
     renderSectionStatuses();
   } catch (e) {
@@ -558,11 +577,21 @@ function mergeActiveLlmSettings(settings) {
   return profile;
 }
 
-// 选中服务商时，仅带出预设 Base URL；模型由用户明确选择或手动填写。
+// 选中服务商时，当 Base URL 为空或仍为其他内置服务商默认地址时，自动切换预设 Base URL。
 function applyProviderPreset() {
   const p = PROVIDERS[$('#setProvider').value];
   if (!p) return;
-  if (!$('#setBase').value.trim()) $('#setBase').value = p.base || '';
+  const currentBase = $('#setBase').value.trim().replace(/\/+$/, '');
+  const presetBases = Object.values(PROVIDERS)
+    .map(item =>
+      String((item && item.base) || '')
+        .trim()
+        .replace(/\/+$/, '')
+    )
+    .filter(Boolean);
+  if (!currentBase || presetBases.includes(currentBase)) {
+    $('#setBase').value = p.base || '';
+  }
 }
 
 // 实时保存（静默，不弹提示）
@@ -759,8 +788,9 @@ function fillForm(profile) {
   if (!modelListCache.has(key)) modelListCache.set(key, []);
   const cached = modelListCache.get(key);
   if (settings.model && !cached.includes(settings.model)) cached.push(settings.model);
-  // 已加载过模型列表的配置切换为「仅选择」模式；未加载的允许手动输入
-  setModelReadonly(cached.length > 0);
+  // 仅当本次会话内真正从服务端拉取过模型列表时才切换为「仅选择」；
+  // 重开设置页或未拉取过列表的配置始终允许自由手动修改模型名。
+  setModelReadonly(fetchedModelKeys.has(key) && cached.length > 0);
   closeModelList();
   $('#setKey').value = settings.apiKey;
   const modelsMsg = $('#modelsMsg');
@@ -938,7 +968,7 @@ function setHtmlBackupMsg(text, type) {
 async function exportHtmlBackup() {
   try {
     const tree = await chrome.bookmarks.getTree();
-    const tags = (await BM.getTags()) || {};
+    const tags = (await BM.loadTags()) || {};
     const result = BM.exportBookmarksHTML(tree, tags);
     const blob = new Blob([result.html], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -1546,7 +1576,7 @@ function maybeAutoFetchModels() {
   }
   const key = modelListKey(cfg);
   const cached = modelListCache.get(key);
-  if (cached && cached.length) {
+  if (fetchedModelKeys.has(key) && cached && cached.length) {
     setModelReadonly(true);
     return;
   }
@@ -1596,7 +1626,9 @@ async function fetchModelList(opts) {
       currentCfg.apiKey !== cfg.apiKey
     )
       return;
-    modelListCache.set(modelListKey(cfg), mergeModelOptions(models, $('#setModel').value.trim()));
+    const key = modelListKey(cfg);
+    fetchedModelKeys.add(key);
+    modelListCache.set(key, mergeModelOptions(models, $('#setModel').value.trim()));
     setModelReadonly(true); // 列表已就绪：只能从列表中选择模型
     if (modelComboOpen) renderModelList();
     const current = $('#setModel').value.trim();

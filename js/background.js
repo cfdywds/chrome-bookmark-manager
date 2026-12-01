@@ -50,7 +50,24 @@ function registerContextMenus() {
   }
 }
 
-registerContextMenus();
+function flashQuickSaveBadge(text, color) {
+  if (!chrome.action || typeof chrome.action.setBadgeText !== 'function') return;
+  try {
+    chrome.action.setBadgeText({ text });
+    if (color && typeof chrome.action.setBadgeBackgroundColor === 'function') {
+      chrome.action.setBadgeBackgroundColor({ color });
+    }
+    setTimeout(() => {
+      try {
+        chrome.action.setBadgeText({ text: '' });
+      } catch (e) {
+        /* ignore */
+      }
+    }, 2000);
+  } catch (e) {
+    /* ignore */
+  }
+}
 
 async function handleQuickSave(url, title) {
   if (!url || !/^https?:\/\//i.test(url)) return;
@@ -63,13 +80,17 @@ async function handleQuickSave(url, title) {
     const parentId = bookmarkBar ? bookmarkBar.id : '1';
 
     const existing = await chrome.bookmarks.search({ url });
-    if (existing && existing.length) return;
+    if (existing && existing.length) {
+      flashQuickSaveBadge('已存', '#2563eb');
+      return;
+    }
 
     await chrome.bookmarks.create({
       parentId,
       title: (title || url).trim(),
       url
     });
+    flashQuickSaveBadge('✓', '#16a34a');
   } catch (err) {
     console.warn('[书签管家] 快速收藏失败', err);
   }
@@ -399,7 +420,15 @@ function hiddenSetsFromStorage(stored) {
   const source = stored || {};
   return {
     ids: new Set(Array.isArray(source[HIDDEN_KEY]) ? source[HIDDEN_KEY].map(String) : []),
-    urls: new Set(Array.isArray(source[HIDDEN_URLS_KEY]) ? source[HIDDEN_URLS_KEY].map(String) : [])
+    urls: new Set(
+      Array.isArray(source[HIDDEN_URLS_KEY])
+        ? source[HIDDEN_URLS_KEY].map(item =>
+            String(item || '')
+              .trim()
+              .toLowerCase()
+          ).filter(Boolean)
+        : []
+    )
   };
 }
 
@@ -868,6 +897,34 @@ function scheduleNativeSyncSettingRetry(api, settingId = '') {
   }
 }
 
+// 全量/兜底发布前先将本地 bmHiddenIds / bmHiddenUrls 对账到 bmNativeTagSyncRecords：
+// MV3 下 SW 休眠期间发生的隐藏修改不会唤醒 storage.onChanged，必须靠后续 publish 补齐。
+async function reconcileLocalHiddenIntoNativeRecords(api, state, tree, records) {
+  if (!api.storage || !api.storage.local) return false;
+  const stored = await api.storage.local.get([TAGS_KEY, HIDDEN_KEY, HIDDEN_URLS_KEY]);
+  const bookmarks = collectNativeUserBookmarks(tree, []);
+  const tags = stored[TAGS_KEY] && typeof stored[TAGS_KEY] === 'object' ? stored[TAGS_KEY] : {};
+  const hiddenSets = hiddenSetsFromStorage(stored);
+  const candidateKeys = new Set(Object.keys(records || {}));
+  bookmarks.forEach(bookmark => {
+    const key = syncUrlKey(bookmark.url);
+    if (key) candidateKeys.add(key);
+  });
+  const dirtyKeys = [...candidateKeys].filter(key => {
+    const desiredHidden = nativeRecordHiddenForUrl(bookmarks, hiddenSets, key);
+    const recordedHidden = Boolean(records[key] && records[key].hidden);
+    return desiredHidden !== recordedHidden;
+  });
+  if (!dirtyKeys.length) return false;
+  updateNativeRecordsForUrls(records, state, bookmarks, tags, dirtyKeys, hiddenSets);
+  await api.storage.local.set({
+    [NATIVE_SYNC_RECORDS_KEY]: records,
+    [NATIVE_SYNC_URLS_KEY]: nativeBookmarkUrlMap(bookmarks),
+    [NATIVE_SYNC_STATE_KEY]: nativeSyncStateValue(state)
+  });
+  return true;
+}
+
 async function publishNativeSync(api, buckets, includeConfig) {
   const state = await loadNativeSyncState(api);
   if (!state.enabled) return false;
@@ -878,6 +935,9 @@ async function publishNativeSync(api, buckets, includeConfig) {
   }
   const deviceFolder = await ensureNativeDeviceFolder(api, root, state.deviceId);
   const records = await loadNativeSyncRecords(api);
+  if (buckets === null || buckets === undefined) {
+    await reconcileLocalHiddenIntoNativeRecords(api, state, tree, records);
+  }
   // null 表示完整发布；空集合仅用于配置变更，不能意外重写所有标签分桶。
   const requested =
     buckets === null || buckets === undefined ? nativeBucketsForRecords(records) : buckets;
@@ -1219,7 +1279,10 @@ async function applyNativeSyncData(
           nextHiddenUrls.add(key);
           hiddenChanged = true;
         }
-      } else if (nextHiddenIds.has(id) && canApplyRemoteUnhide(record, localRecords[key])) {
+      } else if (
+        (nextHiddenIds.has(id) || (key && nextHiddenUrls.has(key))) &&
+        canApplyRemoteUnhide(record, localRecords[key])
+      ) {
         nextHiddenIds.delete(id);
         if (key) nextHiddenUrls.delete(key);
         hiddenChanged = true;
@@ -1766,24 +1829,49 @@ async function recordNativeTagChanges(api, change) {
   await publishNativeSync(api, new Set([...affectedKeys].map(nativeBucketForUrl)), false);
 }
 
-async function recordNativeHiddenChanges(api, change) {
+async function recordNativeHiddenChanges(api, idChange, urlChange) {
   if (nativeSyncApplying) return;
   const state = await loadNativeSyncState(api);
   if (!state.enabled) return;
-  const before = new Set(
-    Array.isArray(change && change.oldValue) ? change.oldValue.map(String) : []
+  const beforeIds = new Set(
+    Array.isArray(idChange && idChange.oldValue) ? idChange.oldValue.map(String) : []
   );
-  const after = new Set(
-    Array.isArray(change && change.newValue) ? change.newValue.map(String) : []
+  const afterIds = new Set(
+    Array.isArray(idChange && idChange.newValue) ? idChange.newValue.map(String) : []
   );
-  const ids = new Set([...before, ...after]);
-  if (!ids.size) return;
+  const ids = new Set();
+  beforeIds.forEach(id => {
+    if (!afterIds.has(id)) ids.add(id);
+  });
+  afterIds.forEach(id => {
+    if (!beforeIds.has(id)) ids.add(id);
+  });
+
+  const beforeUrls = new Set(
+    Array.isArray(urlChange && urlChange.oldValue)
+      ? urlChange.oldValue.map(item => String(item || '').toLowerCase()).filter(Boolean)
+      : []
+  );
+  const afterUrls = new Set(
+    Array.isArray(urlChange && urlChange.newValue)
+      ? urlChange.newValue.map(item => String(item || '').toLowerCase()).filter(Boolean)
+      : []
+  );
+  const changedUrlKeys = new Set();
+  beforeUrls.forEach(key => {
+    if (!afterUrls.has(key)) changedUrlKeys.add(key);
+  });
+  afterUrls.forEach(key => {
+    if (!beforeUrls.has(key)) changedUrlKeys.add(key);
+  });
+
+  if (!ids.size && !changedUrlKeys.size) return;
   const tree = await api.bookmarks.getTree();
   const bookmarks = collectNativeUserBookmarks(tree, []);
   const byId = new Map(bookmarks.map(bookmark => [String(bookmark.id), bookmark]));
   const previousUrls = await loadNativeSyncUrls(api);
   const currentUrls = nativeBookmarkUrlMap(bookmarks);
-  const affectedKeys = new Set();
+  const affectedKeys = new Set(changedUrlKeys);
   ids.forEach(id => {
     const bookmark = byId.get(String(id));
     if (bookmark) affectedKeys.add(syncUrlKey(bookmark.url));
@@ -2252,12 +2340,13 @@ async function clearBackgroundTransportSyncError(api, expected) {
 }
 
 if (chrome.storage && chrome.storage.onChanged) {
-  chrome.storage.onChanged.addListener((changes, area) => {
+  const api = chrome;
+  api.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes[NATIVE_SYNC_CONFIG_REQUEST_KEY]) {
       const request = nativeConfigWriteRequest(changes[NATIVE_SYNC_CONFIG_REQUEST_KEY].newValue);
       if (request) {
-        nativeQueue(() => runPendingNativeConfigWrite(chrome, request.id)).catch(error =>
+        nativeQueue(() => runPendingNativeConfigWrite(api, request.id)).catch(error =>
           console.warn('[书签管家] 标签配置保存失败', error)
         );
       }
@@ -2267,38 +2356,44 @@ if (chrome.storage && chrome.storage.onChanged) {
       const request = changes[NATIVE_SYNC_REQUEST_KEY].newValue;
       if (request && request.id) {
         const requestId = String(request.id);
-        scheduleNativeSyncSettingRetry(chrome, requestId);
-        clearStaleNativeSyncSettingAlarms(chrome, requestId).catch(() => {});
+        scheduleNativeSyncSettingRetry(api, requestId);
+        clearStaleNativeSyncSettingAlarms(api, requestId).catch(() => {});
       } else {
-        clearStaleNativeSyncSettingAlarms(chrome).catch(() => {});
+        clearStaleNativeSyncSettingAlarms(api).catch(() => {});
       }
-      nativeQueue(() => runPendingNativeSyncSetting(chrome)).catch(error => {
-        setBackgroundTagSyncStatus(chrome, (error && error.message) || error).catch(statusError =>
+      nativeQueue(() => runPendingNativeSyncSetting(api)).catch(error => {
+        setBackgroundTagSyncStatus(api, (error && error.message) || error).catch(statusError =>
           console.warn('[书签管家] 原生标签同步错误状态写入失败', statusError)
         );
         console.warn('[书签管家] 原生标签同步设置失败', error);
       });
     }
     if (changes[TAGS_KEY] && !consumeIgnoredNativeTagChange(changes[TAGS_KEY].newValue)) {
-      nativeQueue(() => recordNativeTagChanges(chrome, changes[TAGS_KEY])).catch(async error => {
-        await setBackgroundTagSyncStatus(chrome, (error && error.message) || error);
+      nativeQueue(() => recordNativeTagChanges(api, changes[TAGS_KEY])).catch(error => {
+        setBackgroundTagSyncStatus(api, (error && error.message) || error).catch(statusError =>
+          console.warn('[书签管家] 原生标签同步错误状态写入失败', statusError)
+        );
         console.warn('[书签管家] 原生标签同步写入失败', error);
       });
     }
-    if (changes[HIDDEN_KEY]) {
-      nativeQueue(() => recordNativeHiddenChanges(chrome, changes[HIDDEN_KEY])).catch(
-        async error => {
-          await setBackgroundTagSyncStatus(chrome, (error && error.message) || error);
-          console.warn('[书签管家] 原生隐藏状态同步写入失败', error);
-        }
-      );
+    if (changes[HIDDEN_KEY] || changes[HIDDEN_URLS_KEY]) {
+      nativeQueue(() =>
+        recordNativeHiddenChanges(api, changes[HIDDEN_KEY], changes[HIDDEN_URLS_KEY])
+      ).catch(error => {
+        setBackgroundTagSyncStatus(api, (error && error.message) || error).catch(statusError =>
+          console.warn('[书签管家] 原生标签同步错误状态写入失败', statusError)
+        );
+        console.warn('[书签管家] 原生隐藏状态同步写入失败', error);
+      });
     }
     if (
       (changes[FIXED_TAGS_KEY] || changes[TAG_RULES_KEY]) &&
       !consumeIgnoredNativeConfigChange(changes)
     ) {
-      nativeQueue(() => recordNativeConfigChange(chrome)).catch(async error => {
-        await setBackgroundTagSyncStatus(chrome, (error && error.message) || error);
+      nativeQueue(() => recordNativeConfigChange(api)).catch(error => {
+        setBackgroundTagSyncStatus(api, (error && error.message) || error).catch(statusError =>
+          console.warn('[书签管家] 原生标签同步错误状态写入失败', statusError)
+        );
         console.warn('[书签管家] 原生标签配置同步失败', error);
       });
     }
@@ -2326,6 +2421,19 @@ function backgroundFixedTagPool(storedTags) {
   return pool.slice(0, MAX_FIXED_TAGS);
 }
 
+function matchesBackgroundDomainSignal(host, signal) {
+  const h = String(host || '')
+    .toLowerCase()
+    .replace(/^www\./, '');
+  const s = String(signal || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^www\./, '');
+  if (!h || !s) return false;
+  if (s.includes('.')) return h === s || h.endsWith('.' + s);
+  return h.includes(s);
+}
+
 function domainTagsForBookmark(bookmark, pool) {
   let host = '';
   try {
@@ -2339,7 +2447,8 @@ function domainTagsForBookmark(bookmark, pool) {
     if (tag && tag !== FALLBACK_TAG && !tags.includes(tag) && tags.length < 3) tags.push(tag);
   };
   DOMAIN_TAG_RULES.forEach(rule => {
-    if (rule.signals.some(signal => host.includes(signal))) rule.tags.forEach(add);
+    if (rule.signals.some(signal => matchesBackgroundDomainSignal(host, signal)))
+      rule.tags.forEach(add);
   });
   return tags;
 }
@@ -2387,10 +2496,13 @@ function customTagsForBookmark(bookmark, rules, pool) {
     /* 无效 URL 仍允许标题匹配 */
   }
   const keywordText = [bookmark.title || '', host, pathname].join(' ').toLowerCase();
-  const match = (map, text) => {
+  const match = (map, text, isDomain) => {
     const tags = [];
     Object.entries(map).forEach(([signal, values]) => {
-      if (!text.includes(signal.toLowerCase())) return;
+      const hit = isDomain
+        ? matchesBackgroundDomainSignal(text, signal)
+        : text.includes(signal.toLowerCase());
+      if (!hit) return;
       values.forEach(value => {
         const tag = poolTag(pool, value);
         if (
@@ -2406,8 +2518,8 @@ function customTagsForBookmark(bookmark, rules, pool) {
   };
   const normalized = normalizeBackgroundTagRules(rules);
   return {
-    domain: match(normalized.domain, host),
-    keyword: match(normalized.keyword, keywordText)
+    domain: match(normalized.domain, host, true),
+    keyword: match(normalized.keyword, keywordText, false)
   };
 }
 
@@ -3082,6 +3194,7 @@ if (chrome.runtime && chrome.runtime.onInstalled) {
 }
 if (chrome.runtime && chrome.runtime.onStartup) {
   chrome.runtime.onStartup.addListener(() => {
+    console.log('[书签管家] 浏览器启动');
     scheduleNativeHydration();
   });
 }
@@ -3448,7 +3561,21 @@ async function purgeExpiredTrash() {
     return 0;
   }
 }
-chrome.alarms.create('bm-trash-purge', { periodInMinutes: 60 * 24 });
+function ensureTrashPurgeAlarm() {
+  if (!chrome.alarms || typeof chrome.alarms.create !== 'function') return;
+  if (typeof chrome.alarms.get === 'function') {
+    try {
+      chrome.alarms.get('bm-trash-purge', existing => {
+        if (!existing) chrome.alarms.create('bm-trash-purge', { periodInMinutes: 60 * 24 });
+      });
+      return;
+    } catch (e) {
+      /* fallback */
+    }
+  }
+  chrome.alarms.create('bm-trash-purge', { periodInMinutes: 60 * 24 });
+}
+ensureTrashPurgeAlarm();
 chrome.alarms.onAlarm.addListener(alarm => {
   if (isNativeSyncSettingAlarm(alarm.name)) {
     nativeQueue(() =>
@@ -3477,8 +3604,3 @@ chrome.alarms.onAlarm.addListener(alarm => {
 // 设置页先持久化意图，再由闹钟触发实际书签写入。若扩展重载丢失闹钟，
 // 任意一次 Service Worker 启动都从 pending 状态补跑，避免留下空设备目录。
 resumePendingNativeSyncSetting();
-
-// 保留极简后台：书签读写都在侧边栏内通过 chrome.bookmarks API 完成。
-chrome.runtime.onStartup.addListener(() => {
-  console.log('[书签管家] 浏览器启动');
-});

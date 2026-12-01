@@ -441,4 +441,44 @@ describe('新标签页搜索', () => {
     // analyze 完成前打字会触发 render：DATA 为空时必须直接返回
     expect(newtabSource).toContain('if (!DATA) return;');
   });
+
+  it('首屏启用同步快照与轻量分析并错峰同步云端，且 filtered 支持预计算 searchHay 与裸对象回退', () => {
+    const restoreIndex = newtabSource.indexOf('restoreInstantSnapshot();');
+    const analyzeIndex = newtabSource.indexOf('const analyzeTask = window.BMAnalyzer.analyze({ light: true });');
+    const waitSyncIndex = newtabSource.indexOf('await waitForInitialTagSync(tagConfigurationTask);');
+    expect(restoreIndex).toBeGreaterThan(-1);
+    expect(analyzeIndex).toBeGreaterThan(restoreIndex);
+    expect(waitSyncIndex).toBeGreaterThan(analyzeIndex);
+    expect(newtabSource).toContain('const FIRST_PAINT_COUNT = 36;');
+    expect(newtabSource).toContain('clearInstantSnapshot();');
+
+    const DATA = {
+      items: [
+        {
+          id: 'fast-1',
+          title: 'React 指南',
+          url: 'https://react.dev/',
+          host: 'react.dev',
+          tags: ['前端'],
+          dateAdded: 10,
+          searchHay: 'react 指南 qd react.dev https://react.dev/ 前端'
+        },
+        {
+          id: 'bare-2',
+          title: '普通文档',
+          url: 'https://docs.example/',
+          host: 'docs.example',
+          tags: ['文档'],
+          dateAdded: 20
+        }
+      ]
+    };
+    let activeTag = '';
+    let search = 'qd';
+    const filtered = eval(`(${getFunctionSource('filtered')})`);
+    expect(filtered().map(it => it.id)).toEqual(['fast-1']);
+
+    search = '普通';
+    expect(filtered().map(it => it.id)).toEqual(['bare-2']);
+  });
 });

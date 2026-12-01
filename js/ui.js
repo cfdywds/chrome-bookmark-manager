@@ -288,6 +288,12 @@
     shortcuts.push({ keys: entry.keys, desc: entry.desc, group: entry.group || '键盘快捷键' });
   }
 
+  function escapeHtml(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+
   function shortcutHtml(list) {
     var groups = {};
     var order = [];
@@ -302,10 +308,16 @@
       .map(function (group) {
         var rows = groups[group]
           .map(function (item) {
-            return '<div class="help-item"><b>' + item.keys + '</b> ' + item.desc + '</div>';
+            return (
+              '<div class="help-item"><b>' +
+              escapeHtml(item.keys) +
+              '</b> ' +
+              escapeHtml(item.desc) +
+              '</div>'
+            );
           })
           .join('');
-        return '<div class="help-group-title">' + group + '</div>' + rows;
+        return '<div class="help-group-title">' + escapeHtml(group) + '</div>' + rows;
       })
       .join('');
   }

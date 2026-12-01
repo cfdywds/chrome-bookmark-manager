@@ -493,4 +493,113 @@ describe('LLM 多配置', () => {
       else globalThis.chrome = previousChrome;
     }
   });
+
+  it('切换服务商时同步更新内置预设 Base URL，但保留用户自定义反代地址', () => {
+    const PROVIDERS = {
+      deepseek: { base: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+      openai: { base: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      custom: { base: '', model: '' }
+    };
+    const els = {
+      '#setProvider': { value: 'openai' },
+      '#setBase': { value: 'https://api.deepseek.com/v1' }
+    };
+    const $ = sel => els[sel];
+    const applyProviderPreset = eval(`(${getFunctionSource('applyProviderPreset')})`);
+
+    applyProviderPreset();
+    expect(els['#setBase'].value).toBe('https://api.openai.com/v1');
+
+    els['#setBase'].value = 'https://my-proxy.example/v1/';
+    els['#setProvider'].value = 'deepseek';
+    applyProviderPreset();
+    expect(els['#setBase'].value).toBe('https://my-proxy.example/v1/');
+  });
+
+  it('未拉取远端模型列表前重载表单不会误锁定模型输入框为只读', () => {
+    let modelFetchIntent = 0;
+    const fetchedModelKeys = new Set();
+    const modelListCache = new Map();
+    const els = {
+      '#modelsFetch': { disabled: false, textContent: '' },
+      '#setProfileName': { value: '' },
+      '#setProvider': { value: '' },
+      '#setBase': { value: '' },
+      '#setModel': { value: '', readOnly: false, setAttribute: vi.fn(), placeholder: '' },
+      '#setKey': { value: '' },
+      '#modelsMsg': { textContent: '', className: '' }
+    };
+    const $ = sel => els[sel];
+    const profileSettings = p => p;
+    const defaultProfileName = () => 'OpenAI';
+    const closeModelList = vi.fn();
+    const modelListKey = eval(`(${getFunctionSource('modelListKey')})`);
+    const setModelReadonly = eval(`(${getFunctionSource('setModelReadonly')})`);
+    const fillForm = eval(`(${getFunctionSource('fillForm')})`);
+
+    const cfg = {
+      name: 'OpenAI',
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-test'
+    };
+
+    fillForm(cfg);
+    expect(els['#setModel'].readOnly).toBe(false);
+
+    const key = modelListKey(cfg);
+    fetchedModelKeys.add(key);
+    modelListCache.set(key, ['gpt-4o-mini', 'gpt-4.1']);
+    fillForm(cfg);
+    expect(els['#setModel'].readOnly).toBe(true);
+  });
+
+  it('exportHtmlBackup 异步调用 BM.loadTags() 获取最新标签后再导出', async () => {
+    const previousChrome = globalThis.chrome;
+    const previousBM = globalThis.BM;
+    const previousDoc = globalThis.document;
+    const previousURL = globalThis.URL;
+    const previousBlob = globalThis.Blob;
+
+    const loadTags = vi.fn().mockResolvedValue({ '10': ['工具'] });
+    const exportBookmarksHTML = vi.fn().mockReturnValue({ html: '<DL></DL>', count: 1 });
+    const tree = [{ id: '0', children: [] }];
+    const link = { href: '', download: '', click: vi.fn(), remove: vi.fn() };
+    globalThis.chrome = { bookmarks: { getTree: vi.fn().mockResolvedValue(tree) } };
+    globalThis.BM = { loadTags, exportBookmarksHTML, logError: vi.fn() };
+    globalThis.document = {
+      createElement: vi.fn(() => link),
+      body: { appendChild: vi.fn() }
+    };
+    globalThis.URL = { createObjectURL: vi.fn(() => 'blob:mock'), revokeObjectURL: vi.fn() };
+    globalThis.Blob = class FakeBlob {
+      constructor(parts, opts) {
+        this.parts = parts;
+        this.opts = opts;
+      }
+    };
+    const notifySaved = vi.fn();
+    const setHtmlBackupMsg = vi.fn();
+    const exportHtmlBackup = eval(`(${getFunctionSource('exportHtmlBackup')})`);
+
+    try {
+      await exportHtmlBackup();
+      expect(loadTags).toHaveBeenCalledOnce();
+      expect(exportBookmarksHTML).toHaveBeenCalledWith(tree, { '10': ['工具'] });
+      expect(link.click).toHaveBeenCalledOnce();
+      expect(notifySaved).toHaveBeenCalledOnce();
+    } finally {
+      if (previousChrome === undefined) delete globalThis.chrome;
+      else globalThis.chrome = previousChrome;
+      if (previousBM === undefined) delete globalThis.BM;
+      else globalThis.BM = previousBM;
+      if (previousDoc === undefined) delete globalThis.document;
+      else globalThis.document = previousDoc;
+      if (previousURL === undefined) delete globalThis.URL;
+      else globalThis.URL = previousURL;
+      if (previousBlob === undefined) delete globalThis.Blob;
+      else globalThis.Blob = previousBlob;
+    }
+  });
 });

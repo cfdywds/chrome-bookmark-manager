@@ -4,7 +4,10 @@
   'use strict';
   const BM = window.BM;
   const metadataCache = new Map();
+  const lightMetadataCache = new Map();
   const ANALYZE_CHUNK_SIZE = 250;
+  const ANALYZE_FRAME_BUDGET_MS = 12;
+  const ANALYZE_LIGHT_BUDGET_MS = 32;
 
   const yieldToBrowser = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -158,29 +161,116 @@
     };
   }
 
-  async function analyze() {
-    const tree = await chrome.bookmarks.getTree();
+  function getLightMetadata(url) {
+    if (BM.getBookmarkLightMetadata) return BM.getBookmarkLightMetadata(url);
+    let host = '';
+    try {
+      host = new URL(url).hostname;
+    } catch (e) {
+      host = '';
+    }
+    return {
+      host,
+      key: BM.urlKey
+        ? BM.urlKey(url)
+        : String(url || '')
+            .trim()
+            .toLowerCase()
+    };
+  }
+
+  function populateSearchIndexForItem(it) {
+    if (!it || typeof it.searchHay === 'string') return;
+    const cached = metadataCache.get(it.id);
+    let pinyin;
+    let searchTitle;
+    let searchUrl;
+    if (cached && cached.url === it.url && cached.title === it.title) {
+      pinyin = cached.pinyin;
+      searchTitle = cached.searchTitle;
+      searchUrl = cached.searchUrl;
+    } else {
+      pinyin = BM.toPinyinKeywords ? BM.toPinyinKeywords(it.title).join(' ') : '';
+      const titleLower = String(it.title || '').toLowerCase();
+      const urlLower = String(it.url || '').toLowerCase();
+      const hostLower = String(it.host || '').toLowerCase();
+      searchTitle = pinyin ? titleLower + ' ' + pinyin : titleLower;
+      searchUrl = hostLower ? urlLower + ' ' + hostLower : urlLower;
+    }
+    const searchTags = (it.tags || []).length
+      ? it.tags.map(t => String(t).toLowerCase()).join(' ')
+      : '';
+    it.pinyin = pinyin;
+    it.searchTitle = searchTitle;
+    it.searchUrl = searchUrl;
+    it.searchTags = searchTags;
+    it.searchHay = searchTags
+      ? searchTitle + ' ' + searchUrl + ' ' + searchTags
+      : searchTitle + ' ' + searchUrl;
+  }
+
+  // 空闲时分片预热搜索索引（拼音 + 小写拼接），不占用首屏绘制时间
+  function warmSearchIndex(data, isStillActive) {
+    const items = data && Array.isArray(data.items) ? data.items : [];
+    if (!items.length) return;
+    let cursor = 0;
+    const now =
+      typeof performance !== 'undefined' && performance.now
+        ? () => performance.now()
+        : () => Date.now();
+    const schedule = fn => setTimeout(fn, 0);
+    const step = deadline => {
+      if (typeof isStillActive === 'function' && !isStillActive()) return;
+      const start = now();
+      const hasRemaining =
+        deadline && typeof deadline.timeRemaining === 'function'
+          ? () => deadline.timeRemaining() > 1 && now() - start < 10
+          : () => now() - start < 8;
+      let processed = 0;
+      while (cursor < items.length && (processed < 40 || hasRemaining())) {
+        populateSearchIndexForItem(items[cursor++]);
+        processed++;
+      }
+      if (cursor < items.length) schedule(step);
+    };
+    schedule(step);
+  }
+
+  async function analyze(options) {
+    const light = Boolean(options && options.light);
+    // 书签树与配置存储读取完全独立，放到同一轮并行中消除多余 IPC 往返。
+    const configPromise = BM.preloadAnalysisConfig
+      ? BM.preloadAnalysisConfig()
+      : Promise.all([
+          light
+            ? Promise.resolve()
+            : Promise.resolve()
+                .then(() => BM.loadDomainGroups())
+                .catch(() => {}),
+          Promise.resolve()
+            .then(() => BM.loadTags())
+            .catch(() => {}),
+          Promise.resolve()
+            .then(() => BM.loadFixedTags())
+            .catch(() => {}),
+          light
+            ? Promise.resolve()
+            : Promise.resolve()
+                .then(() => BM.loadTagRules())
+                .catch(() => {}),
+          Promise.resolve()
+            .then(() => BM.loadHiddenIds())
+            .catch(() => null)
+        ]);
+    const [tree, loadedHiddenResult] = await Promise.all([
+      chrome.bookmarks.getTree(),
+      configPromise
+    ]);
+    const loadedHiddenIds = Array.isArray(loadedHiddenResult)
+      ? loadedHiddenResult[4]
+      : loadedHiddenResult && loadedHiddenResult.hiddenIds;
     const { items, emptyFolders } = collectItemsAndEmptyFolders(tree);
     const folderTree = collectFolderTree(tree);
-
-    // 配置相互独立；并行加载可缩短首次扫描的 storage 等待时间。
-    await Promise.all([
-      Promise.resolve()
-        .then(() => BM.loadDomainGroups())
-        .catch(() => {}),
-      Promise.resolve()
-        .then(() => BM.loadTags())
-        .catch(() => {}),
-      Promise.resolve()
-        .then(() => BM.loadFixedTags())
-        .catch(() => {}),
-      Promise.resolve()
-        .then(() => BM.loadTagRules())
-        .catch(() => {}),
-      Promise.resolve()
-        .then(() => BM.loadHiddenIds())
-        .catch(() => {})
-    ]);
 
     // 历史隐藏记录只保存了书签 ID。Chrome 在重启、重新登录或书签同步冲突后会重新
     // 分配 ID，只按 ID 判定会让隐藏失效。这里按当前书签树补齐 URL 键，既迁移旧数据，
@@ -190,7 +280,7 @@
     // 因此不会每轮扫描都进入后台串行队列等待，避免连续隐藏时把界面拖慢。
     try {
       if (BM.ensureHiddenUrls && BM.loadHiddenUrls) {
-        const hiddenIds = (await BM.loadHiddenIds()) || new Set();
+        const hiddenIds = loadedHiddenIds || (await BM.loadHiddenIds()) || new Set();
         if (hiddenIds.size) {
           const hiddenUrls = (await BM.loadHiddenUrls()) || new Set();
           const pending = [];
@@ -208,7 +298,7 @@
     }
 
     const tagsById = BM.getTags() || {};
-    const byUrl = new Map();
+    const byUrl = light ? null : new Map();
     const categories = {};
     const tagStats = {};
     const allTagStats = {};
@@ -227,30 +317,99 @@
     let visibleOtherTaggedItemCount = 0;
     let fallbackTaggedItemCount = 0;
     let visibleFallbackTaggedItemCount = 0;
-    const groupSignature = domainGroupsSignature();
+    const groupSignature = light ? '' : domainGroupsSignature();
     const seenIds = new Set();
 
-    // 单轮聚合，并在大书签库中分批让出主线程，避免侧边栏长时间无响应。
+    // 单轮聚合，并在耗时超出单帧预算时让出主线程；轻量模式仅提取 host/key 跳过全量正则与拼音。
+    const now =
+      typeof performance !== 'undefined' && performance.now
+        ? () => performance.now()
+        : () => Date.now();
+    const frameBudgetMs = light ? ANALYZE_LIGHT_BUDGET_MS : ANALYZE_FRAME_BUDGET_MS;
+    let sliceStart = now();
     for (let start = 0; start < items.length; start += ANALYZE_CHUNK_SIZE) {
       const end = Math.min(start + ANALYZE_CHUNK_SIZE, items.length);
       for (let index = start; index < end; index++) {
         const it = items[index];
         seenIds.add(it.id);
-        const cached = metadataCache.get(it.id);
-        const metadata =
-          cached &&
-          cached.url === it.url &&
-          cached.title === it.title &&
-          cached.groupSignature === groupSignature
-            ? cached.metadata
-            : getMetadata(it.url, it.title);
-        if (!cached || cached.metadata !== metadata) {
-          metadataCache.set(it.id, { url: it.url, title: it.title, groupSignature, metadata });
+        if (light) {
+          const fullCached = metadataCache.get(it.id);
+          let host = '';
+          let key = '';
+          if (fullCached && fullCached.url === it.url) {
+            host = fullCached.metadata.host;
+            key = fullCached.metadata.key;
+          } else {
+            const lightCached = lightMetadataCache.get(it.id);
+            if (lightCached && lightCached.url === it.url) {
+              host = lightCached.host;
+              key = lightCached.key;
+            } else {
+              const lm = getLightMetadata(it.url);
+              host = lm.host;
+              key = lm.key;
+              lightMetadataCache.set(it.id, { url: it.url, host, key });
+            }
+          }
+          it.host = host;
+          it.key = key;
+          it.dead = null;
+        } else {
+          const cached = metadataCache.get(it.id);
+          const cacheHit =
+            cached &&
+            cached.url === it.url &&
+            cached.title === it.title &&
+            cached.groupSignature === groupSignature;
+          const metadata = cacheHit ? cached.metadata : getMetadata(it.url, it.title);
+          const pinyin = cacheHit
+            ? cached.pinyin
+            : BM.toPinyinKeywords
+              ? BM.toPinyinKeywords(it.title).join(' ')
+              : '';
+          const titleLower = cacheHit ? cached.titleLower : String(it.title || '').toLowerCase();
+          const urlLower = cacheHit ? cached.urlLower : String(it.url || '').toLowerCase();
+          const hostLower = cacheHit ? cached.hostLower : String(metadata.host || '').toLowerCase();
+          const searchTitle = cacheHit
+            ? cached.searchTitle
+            : pinyin
+              ? titleLower + ' ' + pinyin
+              : titleLower;
+          const searchUrl = cacheHit
+            ? cached.searchUrl
+            : hostLower
+              ? urlLower + ' ' + hostLower
+              : urlLower;
+          if (!cacheHit) {
+            metadataCache.set(it.id, {
+              url: it.url,
+              title: it.title,
+              groupSignature,
+              metadata,
+              pinyin,
+              titleLower,
+              urlLower,
+              hostLower,
+              searchTitle,
+              searchUrl
+            });
+          }
+          Object.assign(it, metadata);
+          it.dead = null; // 失效链接状态，由 popup 扫描填充
+          it.pinyin = pinyin;
+          it.searchTitle = searchTitle;
+          it.searchUrl = searchUrl;
         }
-        Object.assign(it, metadata);
-        it.dead = null; // 失效链接状态，由 popup 扫描填充
-        it.pinyin = BM.toPinyinKeywords ? BM.toPinyinKeywords(it.title).join(' ') : '';
         it.tags = tagsById[it.id] || []; // 多标签（来自 bmTags 映射）
+        if (!light) {
+          const searchTags = it.tags.length
+            ? it.tags.map(t => String(t).toLowerCase()).join(' ')
+            : '';
+          it.searchTags = searchTags;
+          it.searchHay = searchTags
+            ? it.searchTitle + ' ' + it.searchUrl + ' ' + searchTags
+            : it.searchTitle + ' ' + it.searchUrl;
+        }
         it.hidden = BM.isHidden ? BM.isHidden(it.id, it.key) : false; // 隐藏书签（日常视图排除）
         itemById.set(it.id, it);
         const sameUrlItems = itemsByUrl.get(it.url);
@@ -262,7 +421,7 @@
           if (keyItems) keyItems.push(it);
           else itemsByUrlKey.set(it.key, [it]);
         }
-        (categories[it.category] = categories[it.category] || []).push(it);
+        if (!light) (categories[it.category] = categories[it.category] || []).push(it);
         const tags = it.tags;
         const hasUsableTag = tags.some(tag => tag !== BM.FALLBACK_TAG);
         const onlyFallbackTag = tags.length > 0 && !hasUsableTag;
@@ -283,8 +442,10 @@
           if (hasUsableTag) visibleTaggedItemCount++;
           if (onlyFallbackTag) visibleOtherTaggedItemCount++;
           if (hasFallbackTag) visibleFallbackTaggedItemCount++;
-          if (!byUrl.has(it.url)) byUrl.set(it.url, []);
-          byUrl.get(it.url).push(it);
+          if (byUrl) {
+            if (!byUrl.has(it.url)) byUrl.set(it.url, []);
+            byUrl.get(it.url).push(it);
+          }
           for (const tag of tags) {
             const visibleTagItems = visibleTagItemsByName.get(tag);
             if (visibleTagItems) visibleTagItems.push(it);
@@ -293,11 +454,20 @@
           }
         } else hiddenItemCount++;
       }
-      if (end < items.length) await yieldToBrowser();
+      if (end < items.length && now() - sliceStart >= frameBudgetMs) {
+        await yieldToBrowser();
+        sliceStart = now();
+      }
     }
-    metadataCache.forEach((_metadata, id) => {
-      if (!seenIds.has(id)) metadataCache.delete(id);
-    });
+    if (light) {
+      lightMetadataCache.forEach((_metadata, id) => {
+        if (!seenIds.has(id)) lightMetadataCache.delete(id);
+      });
+    } else {
+      metadataCache.forEach((_metadata, id) => {
+        if (!seenIds.has(id)) metadataCache.delete(id);
+      });
+    }
 
     const annotateVisibleCounts = node => {
       const directVisible = (node.bookmarkIds || []).reduce(
@@ -314,9 +484,11 @@
     folderTree.roots.forEach(annotateVisibleCounts);
 
     const exactDuplicates = [];
-    byUrl.forEach((groupItems, url) => {
-      if (groupItems.length > 1) exactDuplicates.push({ url, items: groupItems });
-    });
+    if (byUrl) {
+      byUrl.forEach((groupItems, url) => {
+        if (groupItems.length > 1) exactDuplicates.push({ url, items: groupItems });
+      });
+    }
 
     return {
       total: items.length,
@@ -349,5 +521,5 @@
   }
 
   // 兼容浏览器/Popup 与 Service Worker 上下文：Chrome MV3 下没有 Node 的 `global`
-  globalThis.BMAnalyzer = { analyze, flatten };
+  globalThis.BMAnalyzer = { analyze, flatten, warmSearchIndex };
 })();
