@@ -304,6 +304,132 @@
       </main>
     </div>
 
+    <!-- 宽屏两侧边栏（方案 A：书签策展人）：单侧剩余空间充足时自动显示，不影响主区居中与吸顶 -->
+    <aside id="ntRailLeft" class="nt-rail nt-rail-left" aria-label="目录与快捷提示" hidden>
+      <section class="nt-rail-sec nt-rail-sec-folders" aria-label="文件夹目录">
+        <div class="nt-rail-head">
+          <svg
+            class="ico ico-sm"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <use href="icons/sprite.svg#i-folder" />
+          </svg>
+          <span>目录</span>
+          <span class="nt-rail-meta" id="ntRailFolderCount"></span>
+        </div>
+        <div
+          class="nt-rail-folders"
+          id="ntRailFolders"
+          role="tree"
+          aria-label="文件夹快捷导航"
+        ></div>
+      </section>
+      <section class="nt-rail-sec nt-rail-sec-kbd" aria-label="快捷键速查">
+        <div class="nt-rail-head">
+          <svg
+            class="ico ico-sm"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <use href="icons/sprite.svg#i-kbd" />
+          </svg>
+          <span>快捷键</span>
+        </div>
+        <div class="nt-rail-kbd-list" id="ntRailShortcuts"></div>
+      </section>
+    </aside>
+
+    <aside id="ntRailRight" class="nt-rail nt-rail-right" aria-label="书签拾遗与洞察" hidden>
+      <section class="nt-rail-sec" aria-label="尘封拾遗">
+        <div class="nt-rail-head">
+          <svg
+            class="ico ico-sm"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <use href="icons/sprite.svg#i-sparkles" />
+          </svg>
+          <span>尘封拾遗</span>
+          <button
+            type="button"
+            id="ntRailMemoryNext"
+            class="nt-rail-icon-btn"
+            data-tip="换一条旧书签"
+            aria-label="换一条旧书签"
+          >
+            <svg
+              class="ico"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <use href="icons/sprite.svg#i-refresh" />
+            </svg>
+          </button>
+        </div>
+        <div id="ntRailMemory" class="nt-rail-memory"></div>
+      </section>
+
+      <section class="nt-rail-sec" aria-label="收藏足迹">
+        <div class="nt-rail-head">
+          <svg
+            class="ico ico-sm"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <use href="icons/sprite.svg#i-grid" />
+          </svg>
+          <span>收藏足迹</span>
+          <span class="nt-rail-meta" id="ntRailHeatTotal"></span>
+        </div>
+        <div id="ntRailHeatmap" class="nt-rail-heatmap" aria-label="近 12 周收藏活跃度"></div>
+      </section>
+
+      <section class="nt-rail-sec" aria-label="书签健康">
+        <div class="nt-rail-head">
+          <svg
+            class="ico ico-sm"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <use href="icons/sprite.svg#i-shield" />
+          </svg>
+          <span>书签健康</span>
+        </div>
+        <div id="ntRailHealth" class="nt-rail-health"></div>
+      </section>
+    </aside>
+
     <!-- 文件夹筛选弹窗：入口是搜索框里的「筛选」，卡片与列表视图共用 -->
     <div
       id="ntFolderModal"

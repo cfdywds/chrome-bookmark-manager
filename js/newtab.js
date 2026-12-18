@@ -219,6 +219,7 @@
     }
     if (document.body) {
       document.body.classList.toggle('nt-minimal-mode', mode === 'minimal');
+      document.body.classList.toggle('nt-rails-disabled', raw.rails === false);
     }
     const width = NT_WIDTHS.indexOf(raw.width) >= 0 ? raw.width : '1080';
     const theme = ['auto', 'light', 'dark', 'custom'].indexOf(raw.theme) >= 0 ? raw.theme : 'auto';
@@ -229,6 +230,7 @@
 
     // 1) 内容区宽度
     root.style.setProperty('--nt-maxw', width === 'auto' ? 'none' : width + 'px');
+    if (typeof scheduleRailsLayout === 'function') scheduleRailsLayout();
 
     // 2) 主题：先摘除旧标记与旧自定义底色，再按主题设置（变量由 CSS 维护）
     root.removeAttribute('data-nt-theme');
@@ -527,7 +529,10 @@
       folder: 'i-folder',
       search: 'i-search',
       globe: 'i-globe',
-      alert: 'i-alert'
+      alert: 'i-alert',
+      chevronDown: 'i-chevron-down',
+      external: 'i-external',
+      check: 'i-check'
     };
     const id = ids[name];
     if (!id) return '';
@@ -598,6 +603,7 @@
       renderedFoldersActiveRef = activeFolder;
       renderFolders();
     }
+    scheduleRenderRails();
 
     const grid = $('#ntGrid');
     const empty = $('#ntEmpty');
@@ -792,6 +798,449 @@
     }
     const clearBtn = $('#ntFolderClear');
     if (clearBtn) clearBtn.disabled = !selectedNode;
+  }
+
+  // ---- 宽屏两侧边栏（方案 A：书签策展人）----
+  // 左翼：粘性精简目录树 + 快捷键速查；右翼：尘封拾遗 + 近 12 周收藏热力图 + 书签健康轻指标
+  const NT_RAIL_MIN_SPACE = 196; // 单侧最小可用留白（168px 侧栏 + 16px 内间距 + 12px 边缘余量）
+  const NT_RAIL_GAP = 16;
+  const NT_RAIL_OUTER_MARGIN = 12;
+  const NT_HEATMAP_WEEKS = 12;
+  const NT_MEMORY_MIN_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+  let railsVisible = false;
+  let railsLayoutRaf = 0;
+  let railsRenderTimer = 0;
+  let railsInitializedExpanded = false;
+  let railsLastStatsKey = '';
+  let railsLastFolderKey = '';
+  const expandedRailFolders = new Set();
+  const seenMemoryIds = new Set();
+  let currentMemoryId = '';
+
+  function computeRailsVisibility() {
+    const body = document.body;
+    const left = $('#ntRailLeft');
+    const right = $('#ntRailRight');
+    const wrap = $('.nt-wrap');
+    if (!body || !left || !right || !wrap) return false;
+    const disabled =
+      body.classList.contains('nt-minimal-mode') || body.classList.contains('nt-rails-disabled');
+    if (disabled) {
+      left.hidden = true;
+      right.hidden = true;
+      body.classList.remove('nt-rails-visible');
+      railsVisible = false;
+      return false;
+    }
+    const viewportW =
+      (document.documentElement && document.documentElement.clientWidth) || window.innerWidth || 0;
+    const rect = wrap.getBoundingClientRect ? wrap.getBoundingClientRect() : { width: 1080 };
+    const wrapWidth = rect.width || 1080;
+    // .nt-wrap 左右各有 24px padding，视觉内容宽比盒宽窄；用内缩后的宽度计算留白更贴合真实空白
+    const sideSpace = (viewportW - wrapWidth) / 2 + 12;
+    const show = sideSpace >= NT_RAIL_MIN_SPACE;
+    if (show) {
+      const railW = Math.min(
+        232,
+        Math.max(168, Math.floor(sideSpace - NT_RAIL_GAP - NT_RAIL_OUTER_MARGIN))
+      );
+      document.documentElement.style.setProperty(
+        '--nt-wrap-actual-w',
+        Math.max(0, Math.round(wrapWidth - 24)) + 'px'
+      );
+      document.documentElement.style.setProperty('--nt-rail-w', railW + 'px');
+    }
+    left.hidden = !show;
+    right.hidden = !show;
+    body.classList.toggle('nt-rails-visible', show);
+    const becameVisible = show && !railsVisible;
+    railsVisible = show;
+    if (becameVisible) scheduleRenderRails();
+    return show;
+  }
+
+  function scheduleRailsLayout() {
+    if (typeof window === 'undefined') return;
+    if (railsLayoutRaf) return;
+    const raf = window.requestAnimationFrame || (fn => setTimeout(fn, 16));
+    railsLayoutRaf = raf(() => {
+      railsLayoutRaf = 0;
+      computeRailsVisibility();
+    });
+  }
+
+  function scheduleRenderRails() {
+    if (!DATA || !railsVisible) return;
+    if (railsRenderTimer) clearTimeout(railsRenderTimer);
+    railsRenderTimer = setTimeout(() => {
+      railsRenderTimer = 0;
+      if (!DATA || !railsVisible) return;
+      renderRailFolders();
+      renderRailShortcuts();
+      renderRailMemory(false);
+      const statsKey = railsStatsKey();
+      renderRailHeatmap(statsKey);
+      renderRailHealth(statsKey);
+    }, 0);
+  }
+
+  function ensureActiveFolderExpanded(byId, targetId) {
+    if (!targetId || !byId) return;
+    let cur = byId.get(String(targetId));
+    while (cur && cur.parentId) {
+      const parent = byId.get(String(cur.parentId));
+      if (!parent) break;
+      expandedRailFolders.add(String(parent.id));
+      cur = parent;
+    }
+  }
+
+  function renderRailFolders() {
+    const container = $('#ntRailFolders');
+    if (!container || !DATA) return;
+    const tree = DATA.folderTree || {};
+    const roots = tree.roots || [];
+    const byId = tree.folderById || new Map();
+    if (!railsInitializedExpanded && roots.length) {
+      // 默认展开有内容的顶级系统容器（如书签栏），深层目录按需点击展开
+      roots.forEach(node => {
+        if ((node.childFolders || []).length && node.visibleCount > 0) {
+          expandedRailFolders.add(String(node.id));
+        }
+      });
+      railsInitializedExpanded = true;
+    }
+    ensureActiveFolderExpanded(byId, activeFolder);
+
+    const hiddenCount = (DATA.tagView && DATA.tagView.hiddenItemCount) || 0;
+    const visibleTotal = Math.max(0, (DATA.items || []).length - hiddenCount);
+    const expandedKey = Array.from(expandedRailFolders).sort().join(',');
+    const key = folderSignature + '|' + visibleTotal + '|' + activeFolder + '|' + expandedKey;
+    if (key === railsLastFolderKey) return;
+    railsLastFolderKey = key;
+
+    const countEl = $('#ntRailFolderCount');
+    if (countEl) countEl.textContent = tree.totalFolders ? String(tree.totalFolders) : '';
+
+    const rows = [
+      `<div class="nt-rf-row${!activeFolder ? ' active' : ''}" role="treeitem" aria-selected="${!activeFolder}">
+        <span class="nt-rf-spacer" aria-hidden="true"></span>
+        <button type="button" class="nt-rf-btn" data-rf-select="">
+          <span class="nt-rf-label">全部书签</span>
+          <span class="nt-rf-cnt">${visibleTotal}</span>
+        </button>
+      </div>`
+    ];
+
+    const walk = (nodes, depth) => {
+      for (const node of nodes) {
+        const id = String(node.id);
+        const children = node.childFolders || [];
+        const hasChildren = children.length > 0;
+        const expanded = hasChildren && expandedRailFolders.has(id);
+        const isActive = String(activeFolder) === id;
+        const indent = Math.min(depth, 4) * 12;
+        const toggleHtml = hasChildren
+          ? `<button type="button" class="nt-rf-toggle${expanded ? ' is-open' : ''}" data-rf-toggle="${esc(id)}" aria-label="${expanded ? '折叠' : '展开'} ${esc(node.title)}" aria-expanded="${expanded}">${ICON('chevronDown')}</button>`
+          : '<span class="nt-rf-spacer" aria-hidden="true"></span>';
+        rows.push(
+          `<div class="nt-rf-row${isActive ? ' active' : ''}" role="treeitem" aria-selected="${isActive}"${hasChildren ? ` aria-expanded="${expanded}"` : ''} style="padding-left:${indent}px">
+            ${toggleHtml}
+            <button type="button" class="nt-rf-btn" data-rf-select="${esc(id)}" data-tip="${esc(node.title)}">
+              <span class="nt-rf-label">${esc(node.title)}</span>
+              <span class="nt-rf-cnt">${node.visibleCount}</span>
+            </button>
+          </div>`
+        );
+        if (expanded) walk(children, depth + 1);
+      }
+    };
+    walk(roots, 0);
+    container.innerHTML = rows.join('');
+  }
+
+  let shortcutsRendered = false;
+  function renderRailShortcuts() {
+    if (shortcutsRendered) return;
+    const el = $('#ntRailShortcuts');
+    if (!el) return;
+    const isMac =
+      typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || '');
+    const mod = isMac ? '⌘' : 'Ctrl';
+    const items = [
+      ['Tab', '聚焦搜索'],
+      ['Enter', '网页搜索'],
+      [mod + '+↵', '打开首条'],
+      ['#标签', '标签筛选'],
+      ['J / K', '移动选中'],
+      ['Esc', '清除筛选']
+    ];
+    el.innerHTML = items
+      .map(
+        ([k, desc]) =>
+          `<div class="nt-rail-kbd-row"><span class="nt-rail-kbd-desc">${desc}</span><kbd class="nt-rail-kbd">${esc(k)}</kbd></div>`
+      )
+      .join('');
+    shortcutsRendered = true;
+  }
+
+  function formatMemoryAge(dateAdded, now) {
+    if (!dateAdded || dateAdded <= 0) return '随机回顾';
+    const d = new Date(dateAdded);
+    const diffMs = Math.max(0, now.getTime() - dateAdded);
+    const days = Math.floor(diffMs / (24 * 60 * 60 * 1000));
+    if (
+      d.getFullYear() < now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate()
+    ) {
+      return now.getFullYear() - d.getFullYear() + ' 年前的今天';
+    }
+    if (days >= 365) return Math.floor(days / 365) + ' 年前收藏';
+    if (days >= 30) return Math.floor(days / 30) + ' 个月前收藏';
+    return '随机回顾';
+  }
+
+  function pickMemoryItem(forceNext) {
+    const visible = ((DATA && DATA.items) || []).filter(it => it && !it.hidden);
+    if (!visible.length) {
+      currentMemoryId = '';
+      return null;
+    }
+    if (!forceNext && currentMemoryId) {
+      const existing = visible.find(it => String(it.id) === currentMemoryId);
+      if (existing) return existing;
+    }
+    const now = new Date();
+    const nowMs = now.getTime();
+    const onThisDay = visible.filter(it => {
+      if (!it.dateAdded) return false;
+      const d = new Date(it.dateAdded);
+      return (
+        d.getFullYear() < now.getFullYear() &&
+        d.getMonth() === now.getMonth() &&
+        d.getDate() === now.getDate()
+      );
+    });
+    const oldPool = visible.filter(it => it.dateAdded && nowMs - it.dateAdded >= NT_MEMORY_MIN_AGE_MS);
+    const pool = onThisDay.length ? onThisDay : oldPool.length ? oldPool : visible;
+    let candidates = pool.filter(it => !seenMemoryIds.has(String(it.id)));
+    if (!candidates.length) {
+      seenMemoryIds.clear();
+      candidates = pool.filter(it => String(it.id) !== currentMemoryId);
+      if (!candidates.length) candidates = pool;
+    }
+    const picked = candidates[Math.floor(Math.random() * candidates.length)];
+    currentMemoryId = picked ? String(picked.id) : '';
+    if (currentMemoryId) seenMemoryIds.add(currentMemoryId);
+    return picked || null;
+  }
+
+  function renderRailMemory(forceNext) {
+    const box = $('#ntRailMemory');
+    const nextBtn = $('#ntRailMemoryNext');
+    if (!box || !DATA) return;
+    const it = pickMemoryItem(forceNext);
+    if (!it) {
+      if (nextBtn) nextBtn.disabled = true;
+      box.innerHTML = '<div class="nt-rail-empty">还没有可回顾的书签</div>';
+      return;
+    }
+    if (nextBtn) nextBtn.disabled = false;
+    const now = new Date();
+    const badge = formatMemoryAge(it.dateAdded, now);
+    const href = it._safeHref !== undefined ? it._safeHref : (it._safeHref = safeHttpUrl(it.url));
+    const favicon = !href
+      ? ''
+      : it._favUrl !== undefined
+        ? it._favUrl
+        : (it._favUrl = faviconUrl(href));
+    const initial = esc((it.host || it.title || '?').trim().charAt(0).toUpperCase() || '?');
+    const isAnniversary = badge.endsWith('前的今天');
+    box.innerHTML = `
+      <div class="nt-mem-card" data-mem-id="${esc(it.id)}">
+        <div class="nt-mem-badge${isAnniversary ? ' is-today' : ''}">${esc(badge)}</div>
+        <a class="nt-mem-link"${href ? ` href="${esc(href)}" target="_blank" rel="noopener"` : ' aria-disabled="true"'} data-tip="${esc(it.title)}">
+          <span class="nt-mem-fav" aria-hidden="true">
+            <span class="nt-fav-fallback">${initial}</span>
+            ${favicon ? `<img class="nt-fav-img" src="${esc(favicon)}" alt="" loading="lazy" decoding="async" />` : ''}
+          </span>
+          <span class="nt-mem-info">
+            <span class="nt-mem-title">${esc(it.title)}</span>
+            <span class="nt-mem-host">${esc(it.host || '')}</span>
+          </span>
+        </a>
+        <div class="nt-mem-acts">
+          ${href ? `<a class="nt-mem-act" href="${esc(href)}" target="_blank" rel="noopener">${ICON('external')}<span>打开</span></a>` : ''}
+          <button type="button" class="nt-mem-act danger" data-mem-act="delete" data-tip="移入回收站（30 天内可恢复）">${ICON('trash')}<span>清理</span></button>
+        </div>
+      </div>`;
+  }
+
+  function formatDayKey(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function railsStatsKey() {
+    if (!DATA) return '';
+    const tv = DATA.tagView || {};
+    const items = DATA.items || [];
+    const emptyLen = Array.isArray(DATA.emptyFolders) ? DATA.emptyFolders.length : 0;
+    return `${items.length}|${tv.hiddenItemCount || 0}|${tv.visibleTaggedItemCount || 0}|${emptyLen}`;
+  }
+
+  function renderRailHeatmap(statsKey) {
+    if (railsLastStatsKey === statsKey) return;
+    const grid = $('#ntRailHeatmap');
+    const totalEl = $('#ntRailHeatTotal');
+    if (!grid || !DATA) return;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    // 计算近 12 周起点（对齐到周一）
+    const dayOfWeek = (today.getDay() + 6) % 7; // 周一 = 0 ... 周日 = 6
+    const start = new Date(today);
+    start.setDate(today.getDate() - dayOfWeek - (NT_HEATMAP_WEEKS - 1) * 7);
+    const startMs = start.getTime();
+    const counts = new Map();
+    let total = 0;
+    for (const it of DATA.items || []) {
+      const ts = it && it.dateAdded;
+      if (!ts || ts < startMs) continue;
+      const key = formatDayKey(new Date(ts));
+      counts.set(key, (counts.get(key) || 0) + 1);
+      total += 1;
+    }
+    if (totalEl) totalEl.textContent = total ? `近 12 周 +${total}` : '近 12 周';
+
+    const cells = [];
+    const totalDays = NT_HEATMAP_WEEKS * 7;
+    const cursor = new Date(start);
+    const todayMs = today.getTime();
+    for (let i = 0; i < totalDays; i++) {
+      const isFuture = cursor.getTime() > todayMs;
+      if (isFuture) {
+        cells.push('<span class="nt-hm-cell is-future" aria-hidden="true"></span>');
+      } else {
+        const key = formatDayKey(cursor);
+        const n = counts.get(key) || 0;
+        const lv = n === 0 ? 0 : n === 1 ? 1 : n <= 3 ? 2 : n <= 6 ? 3 : 4;
+        cells.push(
+          `<span class="nt-hm-cell lv-${lv}" data-tip="${key} · ${n ? '新增 ' + n + ' 条' : '无新增'}"></span>`
+        );
+      }
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    grid.innerHTML = cells.join('');
+  }
+
+  function renderRailHealth(statsKey) {
+    if (railsLastStatsKey === statsKey) return;
+    railsLastStatsKey = statsKey;
+    const box = $('#ntRailHealth');
+    if (!box || !DATA) return;
+    const tv = DATA.tagView || {};
+    const hiddenCount = tv.hiddenItemCount || 0;
+    const visibleTotal = Math.max(0, (DATA.items || []).length - hiddenCount);
+    const visibleTagged =
+      typeof tv.visibleTaggedItemCount === 'number'
+        ? tv.visibleTaggedItemCount
+        : (DATA.items || []).filter(i => !i.hidden && (i.tags || []).length).length;
+    const untagged = Math.max(0, visibleTotal - visibleTagged);
+    let duplicateGroups = 0;
+    if (DATA.itemsByUrl && typeof DATA.itemsByUrl.forEach === 'function') {
+      DATA.itemsByUrl.forEach(group => {
+        if (!group || group.length < 2) return;
+        let visibleInGroup = 0;
+        for (let i = 0; i < group.length; i++) {
+          if (!group[i].hidden) visibleInGroup++;
+        }
+        if (visibleInGroup > 1) duplicateGroups++;
+      });
+    } else if (Array.isArray(DATA.exactDuplicates)) {
+      duplicateGroups = DATA.exactDuplicates.length;
+    }
+    const emptyFolders = Array.isArray(DATA.emptyFolders) ? DATA.emptyFolders.length : 0;
+
+    if (!untagged && !duplicateGroups && !emptyFolders && !hiddenCount) {
+      box.innerHTML = `<div class="nt-health-ok">${ICON('check')}<span>书签库很整洁</span></div>`;
+      return;
+    }
+    const metrics = [
+      { label: '未打标', count: untagged, tip: '打开管理面板查看并补充标签' },
+      { label: '重复网址', count: duplicateGroups, tip: '打开管理面板清理重复书签' },
+      { label: '空文件夹', count: emptyFolders, tip: '打开管理面板清理空文件夹' },
+      { label: '已隐藏', count: hiddenCount, tip: '打开管理面板管理已隐藏的书签' }
+    ].filter(m => m.count > 0);
+    box.innerHTML = metrics
+      .map(
+        m => `<button type="button" class="nt-health-item" data-tip="${esc(m.tip)}">
+          <span class="nt-health-label">${esc(m.label)}</span>
+          <span class="nt-health-val">${m.count}</span>
+        </button>`
+      )
+      .join('');
+  }
+
+  function bindRailsEvents() {
+    const railFolders = $('#ntRailFolders');
+    if (railFolders) {
+      railFolders.addEventListener('click', e => {
+        const toggle = e.target.closest('[data-rf-toggle]');
+        if (toggle) {
+          const id = toggle.dataset.rfToggle;
+          if (expandedRailFolders.has(id)) expandedRailFolders.delete(id);
+          else expandedRailFolders.add(id);
+          renderRailFolders();
+          return;
+        }
+        const btn = e.target.closest('[data-rf-select]');
+        if (!btn) return;
+        const val = btn.dataset.rfSelect || '';
+        activeFolder = val === activeFolder ? '' : val;
+        render();
+        if (typeof window.scrollTo === 'function') window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    }
+    const nextBtn = $('#ntRailMemoryNext');
+    if (nextBtn) {
+      nextBtn.addEventListener('click', () => renderRailMemory(true));
+    }
+    const memBox = $('#ntRailMemory');
+    if (memBox) {
+      memBox.addEventListener('click', async e => {
+        const del = e.target.closest('[data-mem-act="delete"]');
+        if (!del) return;
+        const card = del.closest('[data-mem-id]');
+        const id = card && card.dataset.memId;
+        const it = id ? getItemById(id) : null;
+        if (!it) return;
+        await softDeleteBookmark(it);
+      });
+      memBox.addEventListener(
+        'error',
+        e => {
+          if (e.target && e.target.classList && e.target.classList.contains('nt-fav-img')) {
+            e.target.classList.add('is-error');
+          }
+        },
+        true
+      );
+    }
+    const healthBox = $('#ntRailHealth');
+    if (healthBox) {
+      healthBox.addEventListener('click', e => {
+        if (e.target.closest('.nt-health-item')) openPanel();
+      });
+    }
+    window.addEventListener('resize', scheduleRailsLayout, { passive: true });
+    const wrap = $('.nt-wrap');
+    if (wrap && typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(scheduleRailsLayout);
+      ro.observe(wrap);
+    }
   }
 
   // 视图切换：同步 .active / aria-pressed 并持久化到 storage
@@ -1932,6 +2381,8 @@
   (async function init() {
     // 统一 tooltip（data-tip）由共享原语 js/ui.js 绑定
     if (window.UI) UI.initTooltip();
+    bindRailsEvents();
+    computeRailsVisibility();
     // 版本号：直接读 manifest，保证与实际安装版本一致
     try {
       $('#ntVersion').textContent = 'v' + chrome.runtime.getManifest().version;
@@ -1940,6 +2391,7 @@
     }
     // 第一毫秒即同步恢复本地首屏快照，绕过异步 storage / getTree 等待（0 骨架等待）
     restoreInstantSnapshot();
+    computeRailsVisibility();
     const appearanceTask = chrome.storage.local
       .get([NT_APPEARANCE_KEY, NT_VIEW_KEY])
       .catch(() => ({}));

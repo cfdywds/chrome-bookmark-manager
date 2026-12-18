@@ -200,6 +200,8 @@ function fillNtAppearance(raw) {
   const hexEl = $('#setNtBgHex');
   if (colorEl) colorEl.value = bg;
   if (hexEl) hexEl.value = bg;
+  const railsEl = $('#setNtRails');
+  if (railsEl) railsEl.checked = raw.rails !== false;
   ntBgRowVisible(themeEl ? themeEl.value === 'custom' : false);
 }
 
@@ -218,12 +220,14 @@ function ntAppearanceValue() {
   const hex = $('#setNtBgHex').value.trim();
   const mode = ($('#setNtMode') && $('#setNtMode').value) || 'full';
   const redirectUrl = ($('#setNtRedirectUrl') && $('#setNtRedirectUrl').value.trim()) || '';
+  const railsEl = $('#setNtRails');
   return {
     mode,
     redirectUrl,
     width: $('#setNtWidth').value,
     theme: $('#setNtTheme').value,
-    bg: /^#[0-9a-fA-F]{6}$/.test(hex) ? hex.toLowerCase() : NT_DEFAULT_BG
+    bg: /^#[0-9a-fA-F]{6}$/.test(hex) ? hex.toLowerCase() : NT_DEFAULT_BG,
+    rails: railsEl ? railsEl.checked : true
   };
 }
 
@@ -1945,6 +1949,9 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   $('#setNtRedirectUrl')?.addEventListener('change', () => persistNtAppearance('跳转网址已保存'));
   $('#setNtWidth').addEventListener('change', () => persistNtAppearance('新标签页宽度已保存'));
+  $('#setNtRails')?.addEventListener('change', () =>
+    persistNtAppearance($('#setNtRails').checked ? '已开启宽屏两侧边栏' : '已关闭宽屏两侧边栏')
+  );
   $('#setNtTheme').addEventListener('change', () => {
     ntBgRowVisible($('#setNtTheme').value === 'custom');
     persistNtAppearance('新标签页配色已保存');
