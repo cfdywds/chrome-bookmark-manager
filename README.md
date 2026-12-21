@@ -10,7 +10,7 @@
 
 简体中文 · [更新日志](CHANGELOG.md) · [架构设计](DESIGN.md) · [安全边界](SECURITY.md) · [同步与发布](docs/release/chrome-web-store.md) · [问题反馈](https://github.com/cfdywds/chrome-bookmark-manager/issues)
 
-<a href="manifest.json"><img src="https://img.shields.io/badge/version-1.0.3-2563EB" alt="版本 1.0.3"></a>
+<a href="manifest.json"><img src="https://img.shields.io/badge/version-1.1.0-2563EB" alt="版本 1.1.0"></a>
 <img src="https://img.shields.io/badge/browser-Chrome%20%7C%20Edge%20114%2B-0EA5E9" alt="支持 Chrome 与 Microsoft Edge 114+">
 <a href="manifest.json"><img src="https://img.shields.io/badge/architecture-MV3%20%C2%B7%20Zero--Build%20JS-06B6D4" alt="Manifest V3 零构建原生 JS"></a>
 <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-GitHub%20Actions-2088ff?logo=githubactions&amp;logoColor=white" alt="CI 工作流配置"></a>
@@ -22,7 +22,7 @@
 <a href="#快速安装"><img src="docs/images/readme/download-edge.svg" height="56" alt="安装 Microsoft Edge 扩展"></a>
 <a href="https://github.com/cfdywds/chrome-bookmark-manager/releases"><img src="docs/images/readme/download-release.svg" height="56" alt="下载 Release ZIP 离线包"></a>
 
-<sub>当前版本 1.0.3 · <a href="https://github.com/cfdywds/chrome-bookmark-manager/releases">全部安装包</a> · <a href="docs/images/readme/intro-30s.mp4">30 秒产品介绍视频</a> · <a href="docs/release/chrome-web-store.md#本地同步">本地同步说明</a> · <a href="CONTRIBUTING.md">参与贡献</a></sub>
+<sub>当前版本 1.1.0 · <a href="https://github.com/cfdywds/chrome-bookmark-manager/releases">全部安装包</a> · <a href="docs/images/readme/intro-30s.mp4">30 秒产品介绍视频</a> · <a href="docs/release/chrome-web-store.md#本地同步">本地同步说明</a> · <a href="CONTRIBUTING.md">参与贡献</a></sub>
 
 </div>
 

@@ -2,7 +2,7 @@
 ; 免管理员权限安装至当前用户目录，自动静默注册 Chrome / Edge Native Messaging Host
 
 #ifndef AppVersion
-  #define AppVersion "1.0.3"
+  #define AppVersion "1.1.0"
 #endif
 #ifndef SourceExe
   #define SourceExe "..\dist-updater\bookmark-manager-updater-windows-amd64.exe"
@@ -11,7 +11,7 @@
   #define OutputDir "..\dist-updater"
 #endif
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "BookmarkManager-Updater-Setup-1.0.3-windows-x64"
+  #define OutputBaseFilename "BookmarkManager-Updater-Setup-1.1.0-windows-x64"
 #endif
 
 [Setup]
