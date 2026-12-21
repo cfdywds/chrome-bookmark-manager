@@ -81,96 +81,161 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 22px;
+  gap: 12px;
+  min-height: 32px;
+  margin-bottom: 16px;
   transition: margin-bottom 0.18s;
 }
 .nt-brand {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
   font-size: var(--fs-section);
   font-weight: 600;
 }
 .nt-brand .brand-icon {
   font-size: var(--fs-glyph-brand-lg);
+  flex-shrink: 0;
 }
 .nt-top-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  flex-shrink: 0;
 }
+/* 统计信息收归左侧品牌旁，视觉降噪，为空时不占宽度 */
 .nt-count {
-  font-size: var(--fs-title);
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--fs-meta);
+  font-weight: 400;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-/* 顶栏「开源仓库」文本链接：规格对齐设计稿 .text-link（13px / padding 4px 8px /
-   radius-xs / ink-2 → ink + line 底 hover）。
-   min-width / min-height: 32px 是设计稿没有的：≤420px 时文字被隐藏只留图标，
-   此时靠它保证图标仍够点（见下方窄屏规则）。 */
-.nt-source-link {
+.nt-count:empty {
+  display: none;
+}
+.nt-count::before {
+  content: '';
+  display: inline-block;
+  width: 1px;
+  height: 12px;
+  margin: 0 10px 0 4px;
+  background: var(--line-2);
+  flex-shrink: 0;
+}
+
+/* 「管理面板 + 新标签页打开」分体组合按钮：32px 统一高度，视觉收敛为一个整体 */
+.nt-panel-group {
+  display: inline-flex;
+  align-items: stretch;
+  height: 32px;
+  box-sizing: border-box;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+.nt-panel-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-1);
-  min-width: 32px;
-  min-height: 32px;
-  padding: 4px var(--space-2);
-  color: var(--ink-2);
+  gap: 6px;
+  height: 100%;
+  padding: 0 11px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
   font-size: var(--fs-title);
-  text-decoration: none;
+  font-weight: 500;
   white-space: nowrap;
-  border-radius: var(--radius-xs);
+  cursor: pointer;
   transition:
     color var(--dur-fast) var(--ease),
     background-color var(--dur-fast) var(--ease);
 }
-.nt-source-link svg {
-  width: 15px;
-  height: 15px;
+.nt-panel-btn:hover {
+  background: var(--surface-sub);
+  color: var(--primary);
 }
-.nt-source-link:hover {
-  color: var(--ink);
-  background: var(--line);
-}
-.nt-source-link:focus-visible {
+.nt-panel-btn:focus-visible {
   outline: 2px solid var(--primary);
-  outline-offset: 3px;
-  border-radius: 4px;
+  outline-offset: -2px;
 }
 
-/* 顶栏「在标签页中打开管理界面」兜底入口：与相邻的 .nt-source-link 同规格。
-   侧边栏在扩展重载后可能只剩一个空白面板（Chromium 平台行为），这条入口不经过
-   side panel，保证任何情况下都能进管理界面。 */
+/* 组合按钮右侧「在新标签页打开」入口：1px 细线分隔，同高贴合 */
 .nt-tab-open {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 32px;
-  min-height: 32px;
-  padding: 4px var(--space-2);
+  width: 30px;
+  height: 100%;
+  padding: 0;
   border: 0;
+  border-left: 1px solid var(--line);
   background: transparent;
-  color: var(--ink-2);
+  color: var(--muted);
   font: inherit;
-  font-size: var(--fs-title);
   white-space: nowrap;
   cursor: pointer;
-  border-radius: var(--radius-xs);
   transition:
     color var(--dur-fast) var(--ease),
     background-color var(--dur-fast) var(--ease);
 }
 .nt-tab-open svg {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
 }
 .nt-tab-open:hover {
   color: var(--ink);
-  background: var(--line);
+  background: var(--surface-sub);
 }
 .nt-tab-open:focus-visible {
   outline: 2px solid var(--primary);
-  outline-offset: 3px;
+  outline-offset: -2px;
+}
+
+/* 顶栏「开源仓库」极简图标按钮：32×32 对齐右侧操作区，默认隐藏文字只留 GitHub 图标 */
+.nt-source-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  color: var(--muted);
+  font-size: var(--fs-title);
+  text-decoration: none;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+.nt-source-link span {
+  display: none;
+}
+.nt-source-link svg {
+  width: 16px;
+  height: 16px;
+}
+.nt-source-link:hover {
+  color: var(--ink);
+  background: var(--surface-sub);
+  border-color: var(--line);
+}
+.nt-source-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
 }
 
 /* ---- 大搜索框（位于吸顶头部内，随头部一起固定）----
@@ -527,7 +592,7 @@
    搜索框与标签同属一组只隔 8px，靠邻近性把层级拉开；
    收太紧（三处都 10px）会让整块糊成一堆。标签条保持换行，避免固定时丢失筛选项 */
 .nt-head.is-stuck .nt-top {
-  margin-bottom: 14px;
+  margin-bottom: 10px;
 }
 .nt-head.is-stuck .nt-search {
   margin-bottom: 8px;
@@ -1133,6 +1198,9 @@
   .nt-tag-chip,
   .nt-row-link,
   .nt-view-btn,
+  .nt-panel-btn,
+  .nt-tab-open,
+  .nt-source-link,
   .nt-fav-img,
   .nt-toast,
   .nt-toast-act,
@@ -1157,6 +1225,12 @@
   }
 }
 
+@media (max-width: 720px) {
+  .nt-count {
+    display: none;
+  }
+}
+
 @media (max-width: 560px) {
   .nt-wrap {
     padding: 10px 14px 50px;
@@ -1178,15 +1252,10 @@
   .nt-edit {
     width: 100%;
   }
-  .nt-source-link span {
-    display: none;
-  }
-  /* 「打开管理面板」同窄屏一起收成纯图标：与相邻的 32px 图标按钮对齐命中区，
-     文字折行会把整条顶栏撑高（420px 下实测 65px → 32px） */
+  /* 「管理面板」在窄屏收成纯图标，与右侧 30px 图标按钮构成紧凑组合 */
   .nt-panel-btn {
     min-width: 32px;
-    min-height: 32px;
-    padding: 3px 7px;
+    padding: 0 8px;
   }
   .nt-panel-btn .nt-panel-label {
     display: none;
@@ -1198,7 +1267,7 @@
 }
 
 @media (max-width: 420px) {
-  .nt-count {
+  .nt-version {
     display: none;
   }
 }
@@ -1218,6 +1287,8 @@
 .nt-view-toggle {
   display: inline-flex;
   align-items: center;
+  height: 32px;
+  box-sizing: border-box;
   gap: 2px;
   padding: 2px;
   border-radius: var(--radius-sm);
@@ -1228,8 +1299,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: none;
   border-radius: var(--radius-xs);

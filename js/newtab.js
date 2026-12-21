@@ -1022,7 +1022,9 @@
         d.getDate() === now.getDate()
       );
     });
-    const oldPool = visible.filter(it => it.dateAdded && nowMs - it.dateAdded >= NT_MEMORY_MIN_AGE_MS);
+    const oldPool = visible.filter(
+      it => it.dateAdded && nowMs - it.dateAdded >= NT_MEMORY_MIN_AGE_MS
+    );
     const pool = onThisDay.length ? onThisDay : oldPool.length ? oldPool : visible;
     let candidates = pool.filter(it => !seenMemoryIds.has(String(it.id)));
     if (!candidates.length) {

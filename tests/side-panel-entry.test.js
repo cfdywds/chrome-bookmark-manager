@@ -97,8 +97,8 @@ describe('兜底入口（不经过侧边栏）', () => {
     expect(newtabCss).toContain('.nt-tab-open {');
   });
 
-  it('窄屏下「打开管理面板」收成纯图标，不再把顶栏撑成两行', () => {
-    expect(newtabHtml).toContain('<span class="nt-panel-label">打开管理面板</span>');
+  it('窄屏下「管理面板」收成纯图标，不再把顶栏撑成两行', () => {
+    expect(newtabHtml).toContain('<span class="nt-panel-label">管理面板</span>');
     expect(newtabCss).toContain('.nt-panel-btn {');
     // 规则必须落在窄屏媒体查询里，宽屏保持「图标 + 文字」
     const narrow = newtabCss.slice(newtabCss.indexOf('@media (max-width: 560px)'));

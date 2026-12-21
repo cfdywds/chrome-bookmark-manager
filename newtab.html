@@ -12,70 +12,58 @@
     <div class="nt-wrap">
       <!-- 吸顶容器：logo / 搜索 / 筛选 / 标签固定在顶部，仅下方书签列表滚动 -->
       <div class="nt-head" id="ntHead">
-        <!-- 顶栏：品牌 + 打开管理面板 -->
+        <!-- 顶栏：左侧品牌与统计，右侧精简操作区 -->
         <header class="nt-top">
           <div class="nt-brand">
             <img class="brand-icon" src="icons/icon48.png" alt="" width="22" height="22" />
             <span>书签管家</span>
             <span class="nt-version" id="ntVersion" data-tip="扩展版本号"></span>
+            <span class="nt-count" id="ntCount"></span>
           </div>
           <div class="nt-top-actions">
-            <span class="nt-count" id="ntCount"></span>
-            <a
-              class="nt-source-link"
-              href="https://github.com/cfdywds/chrome-bookmark-manager"
-              target="_blank"
-              rel="noopener noreferrer"
-              data-tip="查看开源仓库"
-              aria-label="查看开源仓库"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
+            <div class="nt-panel-group" role="group" aria-label="管理面板入口">
+              <button
+                id="ntOpenPanel"
+                class="nt-panel-btn"
+                type="button"
+                data-tip="打开侧边栏管理面板"
+                aria-label="打开侧边栏管理面板"
               >
-                <use href="icons/sprite.svg#i-external" />
-              </svg>
-              <span>开源仓库</span>
-            </a>
-            <button id="ntOpenPanel" class="btn small ghost nt-panel-btn">
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                class="ico ico-sm"
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  class="ico ico-sm"
+                  aria-hidden="true"
+                >
+                  <use href="icons/sprite.svg#i-gear" />
+                </svg>
+                <span class="nt-panel-label">管理面板</span>
+              </button>
+              <!-- 兜底入口：侧边栏异常或需要大屏时直接在新标签页打开管理界面 -->
+              <button
+                id="ntOpenInTab"
+                class="nt-tab-open"
+                type="button"
+                data-tip="在新标签页中打开管理界面"
+                aria-label="在独立标签页中打开管理界面"
               >
-                <use href="icons/sprite.svg#i-gear" />
-              </svg>
-              <span class="nt-panel-label">打开管理面板</span>
-            </button>
-            <!-- 兜底入口：侧边栏在扩展重载后可能只剩一个空白面板，这条路径直接开标签页 -->
-            <button
-              id="ntOpenInTab"
-              class="nt-tab-open"
-              type="button"
-              data-tip="在独立标签页中打开管理界面（侧边栏空白时用这个）"
-              aria-label="在独立标签页中打开管理界面"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <use href="icons/sprite.svg#i-external" />
-              </svg>
-            </button>
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <use href="icons/sprite.svg#i-external" />
+                </svg>
+              </button>
+            </div>
             <div class="nt-view-toggle" role="group" aria-label="视图切换">
               <button
                 id="ntViewGrid"
@@ -120,6 +108,27 @@
                 </svg>
               </button>
             </div>
+            <a
+              class="nt-source-link"
+              href="https://github.com/cfdywds/chrome-bookmark-manager"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-tip="查看开源仓库"
+              aria-label="查看开源仓库"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <use href="icons/sprite.svg#i-github" />
+              </svg>
+              <span>开源仓库</span>
+            </a>
           </div>
         </header>
 
