@@ -3759,6 +3759,690 @@
     return isExactMatch ? null : merged;
   }
 
+  // ---- 目录重组方案（纯 chrome.bookmarks.move，保留书签 ID、标签与隐藏状态） ----
+  const REORG_PLAN_FORMAT = 'bm-folder-reorg-v1';
+  const LAST_REORG_ROLLBACK_KEY =
+    C.STORAGE_KEYS?.LAST_REORG_ROLLBACK || 'bmLastFolderReorgRollback';
+  const VALID_REORG_ROOTS = new Set(['bookmark_bar', 'other', 'synced']);
+  let reorgInFlight = false;
+
+  function normalizeReorgPath(rawPath) {
+    if (rawPath == null) return [];
+    if (!Array.isArray(rawPath)) {
+      throw new Error('目录路径格式无效（path 必须为字符串数组）');
+    }
+    const segs = rawPath.map(s => String(s == null ? '' : s).trim()).filter(Boolean);
+    if (segs.some(s => s === NATIVE_SYNC_ROOT_TITLE)) {
+      throw new Error('目录方案不能包含受保护的同步数据目录名称');
+    }
+    return segs;
+  }
+
+  function parseFolderReorgPlan(raw) {
+    const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!data || typeof data !== 'object' || data.format !== REORG_PLAN_FORMAT) {
+      throw new Error('不支持的目录整理方案格式（需要 bm-folder-reorg-v1）');
+    }
+    const ensureFolders = [];
+    const seenFolders = new Set();
+    for (const item of Array.isArray(data.ensureFolders) ? data.ensureFolders : []) {
+      if (!item || !VALID_REORG_ROOTS.has(item.root)) continue;
+      const rootId = item.rootId != null ? String(item.rootId).trim() : '';
+      const segs = normalizeReorgPath(item.path);
+      if (!segs.length) continue;
+      const key = (rootId || item.root) + '\u0000' + segs.join('\u0000');
+      if (seenFolders.has(key)) continue;
+      seenFolders.add(key);
+      ensureFolders.push({ root: item.root, rootId, path: segs });
+    }
+    const moves = [];
+    for (const item of Array.isArray(data.moves) ? data.moves : []) {
+      if (!item || !VALID_REORG_ROOTS.has(item.root)) continue;
+      const id = item.id != null ? String(item.id).trim() : '';
+      const uKey = item.urlKey != null ? String(item.urlKey).trim().toLowerCase() : '';
+      if (!id && !uKey) continue;
+      const rootId = item.rootId != null ? String(item.rootId).trim() : '';
+      const segs = normalizeReorgPath(item.path);
+      moves.push({ id, urlKey: uKey, root: item.root, rootId, path: segs });
+      if (segs.length) {
+        const key = (rootId || item.root) + '\u0000' + segs.join('\u0000');
+        if (!seenFolders.has(key)) {
+          seenFolders.add(key);
+          ensureFolders.push({ root: item.root, rootId, path: segs });
+        }
+      }
+    }
+    if (!moves.length && !ensureFolders.length) {
+      throw new Error('目录整理方案中没有可执行的移动或建夹操作');
+    }
+    return {
+      format: REORG_PLAN_FORMAT,
+      generatedAt: String(data.generatedAt || ''),
+      pruneEmptyFolders: data.pruneEmptyFolders !== false,
+      ensureFolders,
+      moves
+    };
+  }
+
+  function inferRootRole(node) {
+    if (!node) return '';
+    const ft = String(node.folderType || '').toLowerCase();
+    if (ft === 'bookmarks-bar') return 'bookmark_bar';
+    if (ft === 'other') return 'other';
+    if (ft === 'mobile') return 'synced';
+    const title = String(node.title || '').trim();
+    if (/^(书签栏|書籤列|收藏夹栏|bookmarks?\s*bar)$/i.test(title)) return 'bookmark_bar';
+    if (/^(其他书签|其他書籤|其他收藏夹|other\s*bookmarks?)$/i.test(title)) return 'other';
+    if (/^(移动设备书签|行動裝置書籤|移动收藏夹|mobile\s*bookmarks?)$/i.test(title)) {
+      return 'synced';
+    }
+    const id = String(node.id || '');
+    if (id === '1') return 'bookmark_bar';
+    if (id === '2') return 'other';
+    if (id === '3') return 'synced';
+    return '';
+  }
+
+  function indexBookmarkTreeForReorg(tree) {
+    const topRoots = (tree && tree[0] && tree[0].children) || [];
+    const byId = new Map();
+    const byUrlKey = new Map();
+    const folderMetaById = new Map();
+    const topRootById = new Map();
+    const protectedFolderIds = new Set();
+    const rootRoleCandidates = { bookmark_bar: [], other: [], synced: [] };
+
+    if (tree && tree[0] && tree[0].id != null) {
+      protectedFolderIds.add(String(tree[0].id));
+    }
+
+    function countSubtreeBookmarks(node, inInternal) {
+      if (!node) return 0;
+      const internal = inInternal || isNativeSyncRoot(node);
+      if (internal) return 0;
+      if (node.url) return 1;
+      let total = 0;
+      for (const c of node.children || []) total += countSubtreeBookmarks(c, internal);
+      return total;
+    }
+
+    topRoots.forEach(rootNode => {
+      if (!rootNode || rootNode.url) return;
+      const rootId = String(rootNode.id);
+      protectedFolderIds.add(rootId);
+      const role = inferRootRole(rootNode);
+      const syncingDomain = typeof rootNode.syncing === 'boolean' ? rootNode.syncing : null;
+      const bookmarkCount = countSubtreeBookmarks(rootNode, false);
+      const rootInfo = {
+        node: rootNode,
+        id: rootId,
+        role,
+        syncing: syncingDomain,
+        bookmarkCount
+      };
+      topRootById.set(rootId, rootInfo);
+      if (role && rootRoleCandidates[role]) {
+        rootRoleCandidates[role].push(rootInfo);
+      }
+
+      function walk(node, pathSegs, depth, inInternal) {
+        if (!node) return false;
+        const internal = inInternal || isNativeSyncRoot(node);
+        const nodeId = String(node.id);
+        if (internal) {
+          if (!node.url) protectedFolderIds.add(nodeId);
+          return true;
+        }
+        if (node.url) {
+          const uKey = urlKey(node.url);
+          const entry = {
+            id: nodeId,
+            url: node.url,
+            urlKey: uKey,
+            parentId: String(node.parentId || ''),
+            rootRole: role || 'bookmark_bar',
+            rootId,
+            syncing: syncingDomain,
+            path: pathSegs.slice()
+          };
+          byId.set(nodeId, entry);
+          const arr = byUrlKey.get(uKey);
+          if (arr) arr.push(entry);
+          else byUrlKey.set(uKey, [entry]);
+          return false;
+        }
+        const nextSegs = depth === 0 ? [] : pathSegs.concat(String(node.title || '').trim());
+        folderMetaById.set(nodeId, {
+          id: nodeId,
+          parentId: String(node.parentId || ''),
+          title: String(node.title || '').trim(),
+          depth,
+          rootRole: role,
+          rootId,
+          syncing: syncingDomain,
+          path: nextSegs.slice(),
+          node
+        });
+        let hasInternalDescendant = false;
+        for (const c of node.children || []) {
+          if (walk(c, nextSegs, depth + 1, false)) hasInternalDescendant = true;
+        }
+        // 包含原生同步目录的祖先链必须受保护，绝不能被误删
+        if (hasInternalDescendant) protectedFolderIds.add(nodeId);
+        return hasInternalDescendant;
+      }
+      walk(rootNode, [], 0, false);
+    });
+
+    return {
+      topRoots,
+      topRootById,
+      byId,
+      byUrlKey,
+      folderMetaById,
+      protectedFolderIds,
+      rootRoleCandidates
+    };
+  }
+
+  function resolveTargetRoots(index, matchedSources) {
+    let syncedHits = 0;
+    let localHits = 0;
+    matchedSources.forEach(src => {
+      if (src.syncing === true) syncedHits++;
+      else if (src.syncing === false) localHits++;
+    });
+    const preferSyncing = syncedHits > 0 || localHits > 0 ? syncedHits >= localHits : null;
+
+    const pick = role => {
+      const list = index.rootRoleCandidates[role] || [];
+      if (!list.length) return null;
+      const scored = list.slice().sort((a, b) => {
+        if (preferSyncing !== null) {
+          const aMatch = a.syncing === preferSyncing ? 1 : 0;
+          const bMatch = b.syncing === preferSyncing ? 1 : 0;
+          if (aMatch !== bMatch) return bMatch - aMatch;
+        }
+        if (a.syncing !== b.syncing) return a.syncing === true ? -1 : 1;
+        return b.bookmarkCount - a.bookmarkCount;
+      });
+      return scored[0];
+    };
+
+    const resolved = {
+      bookmark_bar:
+        pick('bookmark_bar') ||
+        (index.topRoots[0]
+          ? {
+              node: index.topRoots[0],
+              id: String(index.topRoots[0].id),
+              syncing: index.topRoots[0].syncing ?? null
+            }
+          : null),
+      other: pick('other'),
+      synced: pick('synced')
+    };
+    if (!resolved.other) resolved.other = resolved.bookmark_bar;
+    if (!resolved.synced) resolved.synced = resolved.other || resolved.bookmark_bar;
+    return { roots: resolved, preferSyncing };
+  }
+
+  async function applyFolderReorgPlan(rawPlan, options) {
+    const opts = options || {};
+    const dryRun = Boolean(opts.dryRun);
+    const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+    const extraPruneFolderIds = Array.isArray(opts.extraPruneFolderIds)
+      ? opts.extraPruneFolderIds.map(id => String(id))
+      : [];
+    const plan = parseFolderReorgPlan(rawPlan);
+
+    if (!dryRun) {
+      if (reorgInFlight) {
+        throw new Error('已有目录重组任务正在执行，请稍候完成');
+      }
+      reorgInFlight = true;
+    }
+
+    try {
+      const tree = await chrome.bookmarks.getTree();
+      const index = indexBookmarkTreeForReorg(tree);
+
+      // 两阶段匹配待移动书签：
+      // Pass 1 优先锁定所有精确命中 ID（且 URL 键兼容）的条目，防止重复 URL 书签因部分 ID 漂移互相抢占；
+      // Pass 2 再为未命中条目按 URL 键兜底匹配剩余书签，每条书签最多匹配一次。
+      const claimedIds = new Set();
+      const matchedByMoveIdx = new Array(plan.moves.length).fill(null);
+      for (let i = 0; i < plan.moves.length; i++) {
+        const move = plan.moves[i];
+        if (move.id && index.byId.has(move.id) && !claimedIds.has(move.id)) {
+          const candidate = index.byId.get(move.id);
+          if (!move.urlKey || candidate.urlKey === move.urlKey) {
+            claimedIds.add(candidate.id);
+            matchedByMoveIdx[i] = candidate;
+          }
+        }
+      }
+      for (let i = 0; i < plan.moves.length; i++) {
+        if (matchedByMoveIdx[i]) continue;
+        const move = plan.moves[i];
+        if (move.urlKey && index.byUrlKey.has(move.urlKey)) {
+          const fallback = index.byUrlKey.get(move.urlKey).find(c => !claimedIds.has(c.id)) || null;
+          if (fallback) {
+            claimedIds.add(fallback.id);
+            matchedByMoveIdx[i] = fallback;
+          }
+        }
+      }
+
+      const resolvedMoves = [];
+      let missing = 0;
+      for (let i = 0; i < plan.moves.length; i++) {
+        const src = matchedByMoveIdx[i];
+        if (!src) {
+          missing++;
+          continue;
+        }
+        const move = plan.moves[i];
+        resolvedMoves.push({ src, root: move.root, rootId: move.rootId, path: move.path });
+      }
+
+      const { roots: targetRoots, preferSyncing } = resolveTargetRoots(
+        index,
+        resolvedMoves.map(m => m.src)
+      );
+      if (!targetRoots.bookmark_bar) {
+        throw new Error('未找到可用的浏览器书签根容器');
+      }
+
+      // 若显式指定了且当前树仍存在的 rootId（如回滚快照的精确原始根容器），优先使用该根容器
+      const resolveRootEntry = (rootRole, explicitRootId) => {
+        if (explicitRootId && index.topRootById.has(explicitRootId)) {
+          return index.topRootById.get(explicitRootId);
+        }
+        return targetRoots[rootRole] || targetRoots.bookmark_bar;
+      };
+
+      // 映射已存在的文件夹路径，便于 dryRun 精准预估新建文件夹数量与直接复用
+      const existingFolderIdByKey = new Map();
+      const childFolderIndex = new Map(); // parentId -> Map<title, id>
+      index.folderMetaById.forEach(meta => {
+        if (meta.depth === 0) return;
+        let kids = childFolderIndex.get(meta.parentId);
+        if (!kids) {
+          kids = new Map();
+          childFolderIndex.set(meta.parentId, kids);
+        }
+        if (!kids.has(meta.title)) kids.set(meta.title, meta.id);
+      });
+
+      // 使用真实根容器 ID 作为前缀，避免 synced -> other 等根回退场景下重复计数
+      const folderKey = (rootId, segs) => rootId + '\u0000' + segs.join('\u0000');
+      const createdFolderIds = new Set();
+      const targetFolderIds = new Set();
+      const plannedNewFolderKeys = new Set();
+
+      function simulateEnsurePath(rootRole, segs, explicitRootId) {
+        const rootEntry = resolveRootEntry(rootRole, explicitRootId);
+        const rootId = rootEntry.id;
+        let parentId = rootId;
+        let virtual = false;
+        const prefix = [];
+        for (const seg of segs) {
+          prefix.push(seg);
+          const key = folderKey(rootId, prefix);
+          if (existingFolderIdByKey.has(key)) {
+            parentId = existingFolderIdByKey.get(key);
+            virtual = String(parentId).startsWith('virtual:');
+            continue;
+          }
+          const kids = !virtual ? childFolderIndex.get(parentId) : null;
+          if (kids && kids.has(seg)) {
+            parentId = kids.get(seg);
+            existingFolderIdByKey.set(key, parentId);
+            targetFolderIds.add(parentId);
+          } else {
+            virtual = true;
+            plannedNewFolderKeys.add(key);
+            parentId = 'virtual:' + key;
+            existingFolderIdByKey.set(key, parentId);
+          }
+        }
+        return parentId;
+      }
+
+      for (const f of plan.ensureFolders) simulateEnsurePath(f.root, f.path, f.rootId);
+
+      let willMove = 0;
+      let unchanged = 0;
+      const targetSummary = {};
+      const affectedOldParentIds = new Set();
+      const willMoveIds = new Set();
+
+      for (const item of resolvedMoves) {
+        const destId = item.path.length
+          ? simulateEnsurePath(item.root, item.path, item.rootId)
+          : resolveRootEntry(item.root, item.rootId).id;
+        const label =
+          (item.root === 'other'
+            ? '其他书签'
+            : item.root === 'synced'
+              ? '移动设备书签'
+              : '书签栏') + (item.path.length ? ' / ' + item.path.join(' / ') : '');
+        targetSummary[label] = (targetSummary[label] || 0) + 1;
+        if (item.src.parentId === destId) {
+          unchanged++;
+        } else {
+          willMove++;
+          willMoveIds.add(item.src.id);
+          if (item.src.parentId) affectedOldParentIds.add(item.src.parentId);
+        }
+      }
+
+      // 估算将被清理的空旧文件夹数量（用于预览）
+      function estimatePrunableFolders() {
+        if (!plan.pruneEmptyFolders) return 0;
+        const candidates = new Set();
+        const seedIds = new Set(affectedOldParentIds);
+        extraPruneFolderIds.forEach(fid => seedIds.add(fid));
+        seedIds.forEach(pid => {
+          let cur = index.folderMetaById.get(pid);
+          while (cur && !index.protectedFolderIds.has(cur.id)) {
+            if (!targetFolderIds.has(cur.id)) candidates.add(cur.id);
+            cur = index.folderMetaById.get(cur.parentId);
+          }
+        });
+        const ordered = [...candidates].sort(
+          (a, b) =>
+            (index.folderMetaById.get(b)?.depth || 0) - (index.folderMetaById.get(a)?.depth || 0)
+        );
+        const removed = new Set();
+        for (const fid of ordered) {
+          const meta = index.folderMetaById.get(fid);
+          if (!meta || !meta.node) continue;
+          const stillHasChild = (meta.node.children || []).some(c => {
+            const cid = String(c.id);
+            if (c.url) return !willMoveIds.has(cid);
+            return !removed.has(cid);
+          });
+          if (!stillHasChild) removed.add(fid);
+        }
+        return removed.size;
+      }
+
+      if (dryRun) {
+        return {
+          dryRun: true,
+          totalPlanMoves: plan.moves.length,
+          matched: resolvedMoves.length,
+          willMove,
+          unchanged,
+          missing,
+          newFolders: plannedNewFolderKeys.size,
+          pruneFolders: estimatePrunableFolders(),
+          syncDomain:
+            preferSyncing === true ? 'account' : preferSyncing === false ? 'local' : 'default',
+          targetSummary
+        };
+      }
+
+      // 1. 真正创建缺失的目标文件夹
+      const realFolderIdByKey = new Map();
+      async function ensureRealPath(rootRole, segs, explicitRootId) {
+        const rootEntry = resolveRootEntry(rootRole, explicitRootId);
+        const rootId = rootEntry.id;
+        let parentId = rootId;
+        const prefix = [];
+        for (const seg of segs) {
+          prefix.push(seg);
+          const key = folderKey(rootId, prefix);
+          if (realFolderIdByKey.has(key)) {
+            parentId = realFolderIdByKey.get(key);
+            continue;
+          }
+          let kids = childFolderIndex.get(parentId);
+          let foundId = kids && kids.get(seg);
+          if (!foundId) {
+            const created = await chrome.bookmarks.create({ parentId, title: seg });
+            foundId = String(created.id);
+            createdFolderIds.add(foundId);
+            if (!kids) {
+              kids = new Map();
+              childFolderIndex.set(parentId, kids);
+            }
+            kids.set(seg, foundId);
+          }
+          realFolderIdByKey.set(key, foundId);
+          targetFolderIds.add(foundId);
+          parentId = foundId;
+        }
+        return parentId;
+      }
+
+      for (const f of plan.ensureFolders) {
+        await ensureRealPath(f.root, f.path, f.rootId);
+      }
+
+      // 2. 纯 chrome.bookmarks.move 移动书签（ID 不变，保留所有标签与隐藏状态）
+      let moved = 0;
+      let skippedUnchanged = 0;
+      let failed = 0;
+      const movedEntries = [];
+      const failedMoveItems = [];
+      const realOldParents = new Set();
+      const totalSteps = resolvedMoves.length;
+      for (let i = 0; i < totalSteps; i++) {
+        const item = resolvedMoves[i];
+        const destId = item.path.length
+          ? await ensureRealPath(item.root, item.path, item.rootId)
+          : resolveRootEntry(item.root, item.rootId).id;
+        if (item.src.parentId === destId) {
+          skippedUnchanged++;
+        } else {
+          try {
+            await chrome.bookmarks.move(item.src.id, { parentId: destId });
+            moved++;
+            movedEntries.push(item.src);
+            if (item.src.parentId) realOldParents.add(item.src.parentId);
+          } catch (e) {
+            failed++;
+            failedMoveItems.push({
+              id: item.src.id,
+              urlKey: item.src.urlKey,
+              root: item.root,
+              rootId: item.rootId || '',
+              path: item.path
+            });
+          }
+        }
+        if (onProgress && (i % 40 === 0 || i === totalSteps - 1)) {
+          onProgress({ done: i + 1, total: totalSteps, moved, failed });
+        }
+      }
+
+      // 仅在实际发生了移动或新建了文件夹时保存一键回滚快照，避免零变动重复执行覆盖上次有效快照
+      if (opts.saveRollback !== false && (movedEntries.length > 0 || createdFolderIds.size > 0)) {
+        const rollbackPlan = {
+          format: REORG_PLAN_FORMAT,
+          generatedAt: new Date().toISOString(),
+          pruneEmptyFolders: true,
+          ensureFolders: [],
+          moves: movedEntries.map(src => ({
+            id: src.id,
+            urlKey: src.urlKey,
+            root: src.rootRole,
+            rootId: src.rootId,
+            path: src.path
+          }))
+        };
+        try {
+          await chrome.storage.local.set({
+            [LAST_REORG_ROLLBACK_KEY]: {
+              createdAt: Date.now(),
+              movedCount: moved,
+              createdFolderIds: [...createdFolderIds],
+              plan: rollbackPlan
+            }
+          });
+        } catch (e) {
+          /* 仅影响撤销快照保存，不阻断主流程 */
+        }
+      }
+
+      // 3. 清理本次移空（及显式指定待清理）且非目标/非受保护的旧文件夹（自底向上）
+      let prunedFolders = 0;
+      const pruneSeeds = new Set(realOldParents);
+      extraPruneFolderIds.forEach(fid => pruneSeeds.add(fid));
+      if (plan.pruneEmptyFolders && pruneSeeds.size) {
+        const freshTree = await chrome.bookmarks.getTree();
+        const freshIndex = indexBookmarkTreeForReorg(freshTree);
+        const candidates = new Set();
+        pruneSeeds.forEach(pid => {
+          let cur = freshIndex.folderMetaById.get(pid);
+          while (cur && !freshIndex.protectedFolderIds.has(cur.id)) {
+            if (!targetFolderIds.has(cur.id)) candidates.add(cur.id);
+            cur = freshIndex.folderMetaById.get(cur.parentId);
+          }
+        });
+        const ordered = [...candidates].sort(
+          (a, b) =>
+            (freshIndex.folderMetaById.get(b)?.depth || 0) -
+            (freshIndex.folderMetaById.get(a)?.depth || 0)
+        );
+        for (const fid of ordered) {
+          try {
+            const kids = await chrome.bookmarks.getChildren(fid);
+            if (!kids || kids.length === 0) {
+              await chrome.bookmarks.remove(fid);
+              prunedFolders++;
+            }
+          } catch (e) {
+            /* 忽略并发变更或受保护目录 */
+          }
+        }
+      }
+
+      return {
+        dryRun: false,
+        totalPlanMoves: plan.moves.length,
+        matched: resolvedMoves.length,
+        moved,
+        unchanged: skippedUnchanged,
+        missing,
+        failed,
+        failedMoves: failedMoveItems,
+        newFolders: createdFolderIds.size,
+        prunedFolders,
+        syncDomain:
+          preferSyncing === true ? 'account' : preferSyncing === false ? 'local' : 'default'
+      };
+    } finally {
+      if (!dryRun) reorgInFlight = false;
+    }
+  }
+
+  async function getLastFolderReorgRollback() {
+    try {
+      const stored = await chrome.storage.local.get(LAST_REORG_ROLLBACK_KEY);
+      const rec = stored && stored[LAST_REORG_ROLLBACK_KEY];
+      return rec && rec.plan && rec.plan.format === REORG_PLAN_FORMAT ? rec : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function rollbackLastFolderReorg(onProgress) {
+    const rec = await getLastFolderReorgRollback();
+    if (!rec) throw new Error('没有可撤销的目录重组记录');
+    const createdIds = Array.isArray(rec.createdFolderIds) ? rec.createdFolderIds : [];
+
+    // 纯建夹（无移动书签）的撤销：直接自底向上清理变空的新建文件夹
+    if (!rec.plan.moves || rec.plan.moves.length === 0) {
+      if (reorgInFlight) {
+        throw new Error('已有目录重组任务正在执行，请稍候完成');
+      }
+      reorgInFlight = true;
+      let prunedFolders = 0;
+      try {
+        const freshTree = await chrome.bookmarks.getTree();
+        const freshIndex = indexBookmarkTreeForReorg(freshTree);
+        const ordered = createdIds
+          .filter(
+            fid =>
+              freshIndex.folderMetaById.has(String(fid)) &&
+              !freshIndex.protectedFolderIds.has(String(fid))
+          )
+          .sort(
+            (a, b) =>
+              (freshIndex.folderMetaById.get(String(b))?.depth || 0) -
+              (freshIndex.folderMetaById.get(String(a))?.depth || 0)
+          );
+        for (const fid of ordered) {
+          try {
+            const kids = await chrome.bookmarks.getChildren(String(fid));
+            if (!kids || kids.length === 0) {
+              await chrome.bookmarks.remove(String(fid));
+              prunedFolders++;
+            }
+          } catch (e) {
+            /* ignore */
+          }
+        }
+      } finally {
+        reorgInFlight = false;
+      }
+      try {
+        await chrome.storage.local.remove(LAST_REORG_ROLLBACK_KEY);
+      } catch (e) {
+        /* ignore */
+      }
+      return {
+        dryRun: false,
+        totalPlanMoves: 0,
+        matched: 0,
+        moved: 0,
+        unchanged: 0,
+        missing: 0,
+        failed: 0,
+        failedMoves: [],
+        newFolders: 0,
+        prunedFolders,
+        syncDomain: 'default'
+      };
+    }
+
+    const result = await applyFolderReorgPlan(rec.plan, {
+      dryRun: false,
+      saveRollback: false,
+      extraPruneFolderIds: createdIds,
+      onProgress
+    });
+    if (result.failed > 0 && Array.isArray(result.failedMoves) && result.failedMoves.length > 0) {
+      // 部分恢复失败时保留剩余失败项的快照，允许用户重试撤销
+      try {
+        await chrome.storage.local.set({
+          [LAST_REORG_ROLLBACK_KEY]: {
+            createdAt: rec.createdAt || Date.now(),
+            movedCount: result.failedMoves.length,
+            createdFolderIds: createdIds,
+            plan: {
+              ...rec.plan,
+              moves: result.failedMoves
+            }
+          }
+        });
+      } catch (e) {
+        /* ignore */
+      }
+    } else {
+      try {
+        await chrome.storage.local.remove(LAST_REORG_ROLLBACK_KEY);
+      } catch (e) {
+        /* ignore */
+      }
+    }
+    return result;
+  }
+
   // ---- storage 版本迁移流水线 (v4) ----
   const STORAGE_VERSION = 4;
   let migrationInFlight = null;
@@ -3935,6 +4619,10 @@
     exportBookmarksHTML,
     parseNetscapeHtml,
     importBookmarksHTML,
+    parseFolderReorgPlan,
+    applyFolderReorgPlan,
+    getLastFolderReorgRollback,
+    rollbackLastFolderReorg,
     checkUrlHealth,
     checkBookmarksHealth,
     isLikelyProxyDomain,
