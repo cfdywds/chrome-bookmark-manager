@@ -1,6 +1,7 @@
 if (typeof importScripts === 'function') {
   importScripts('constants.js');
   importScripts('rules-data.js');
+  importScripts('updater.js');
 }
 
 // 书签管家 · 后台服务（Manifest V3 Service Worker）
@@ -3190,12 +3191,18 @@ if (chrome.runtime && chrome.runtime.onInstalled) {
     registerSidePanel();
     scheduleNativeHydration();
     registerContextMenus();
+    if (typeof onExtensionInstalledUpdateHook === 'function') {
+      onExtensionInstalledUpdateHook();
+    }
   });
 }
 if (chrome.runtime && chrome.runtime.onStartup) {
   chrome.runtime.onStartup.addListener(() => {
     console.log('[书签管家] 浏览器启动');
     scheduleNativeHydration();
+    if (typeof runSilentUpdateCheck === 'function') {
+      runSilentUpdateCheck(false);
+    }
   });
 }
 
@@ -3593,12 +3600,214 @@ chrome.alarms.onAlarm.addListener(alarm => {
     runScheduledNativeHydration(chrome, hydrationRetryAttempt);
     return;
   }
+  if (alarm.name === UPDATE_CHECK_ALARM_NAME) {
+    runSilentUpdateCheck(true);
+    return;
+  }
   if (alarm.name !== 'bm-trash-purge') return;
   purgeExpiredTrash()
     .then(n => {
       if (n) console.log('[书签管家] 回收站已自动清理 ' + n + ' 条过期项');
     })
     .catch(err => console.warn('[书签管家] 回收站定时清理失败', err));
+});
+
+// ---- 在线自动更新：多源竞速探测 + Native Messaging 原地热覆写 ----
+const U = G.BMUpdater || null;
+const UPDATE_CHECK_ALARM_NAME = 'bm-update-check';
+const UPDATE_CHECK_MESSAGE = C.MESSAGES?.UPDATE_CHECK || 'bmUpdateCheck';
+const UPDATE_PING_HOST_MESSAGE = C.MESSAGES?.UPDATE_PING_HOST || 'bmUpdatePingHost';
+const UPDATE_RUN_MESSAGE = C.MESSAGES?.UPDATE_RUN || 'bmUpdateRun';
+const UPDATE_GET_STATE_MESSAGE = C.MESSAGES?.UPDATE_GET_STATE || 'bmUpdateGetState';
+const UPDATE_NATIVE_HOST_NAME = C.LIMITS?.UPDATE_NATIVE_HOST || 'com.bookmarkmanager.updater';
+const UPDATE_CHECK_PERIOD_MINUTES = C.LIMITS?.UPDATE_CHECK_PERIOD_MINUTES || 360;
+
+let nativeUpdaterPort = null;
+let nativeUpdaterReqSeq = 0;
+const nativeUpdaterPending = new Map();
+
+function connectNativeUpdater() {
+  if (nativeUpdaterPort) return nativeUpdaterPort;
+  if (!chrome.runtime || typeof chrome.runtime.connectNative !== 'function') return null;
+  try {
+    const port = chrome.runtime.connectNative(UPDATE_NATIVE_HOST_NAME);
+    nativeUpdaterPort = port;
+    if (port.onDisconnect && typeof port.onDisconnect.addListener === 'function') {
+      port.onDisconnect.addListener(() => {
+        // 消费 chrome.runtime.lastError，避免未安装本地助手时扩展管理页亮起红色错误标记
+        const _handled = chrome.runtime && chrome.runtime.lastError;
+        void _handled;
+        nativeUpdaterPort = null;
+        for (const [id, resolver] of nativeUpdaterPending.entries()) {
+          nativeUpdaterPending.delete(id);
+          resolver(null);
+        }
+      });
+    }
+    if (port.onMessage && typeof port.onMessage.addListener === 'function') {
+      port.onMessage.addListener(response => {
+        if (!response || typeof response !== 'object') return;
+        const reqId = String(response.id || '');
+        if (reqId && nativeUpdaterPending.has(reqId)) {
+          const resolver = nativeUpdaterPending.get(reqId);
+          nativeUpdaterPending.delete(reqId);
+          resolver(response);
+        }
+      });
+    }
+    return port;
+  } catch (e) {
+    nativeUpdaterPort = null;
+    return null;
+  }
+}
+
+function sendNativeUpdaterRequest(action, payload) {
+  return new Promise(resolve => {
+    const port = connectNativeUpdater();
+    if (!port) {
+      resolve(null);
+      return;
+    }
+    const reqId = 'upd-' + Date.now().toString(36) + '-' + ++nativeUpdaterReqSeq;
+    const timeoutMs = action === 'AUTO_UPDATE_EXTENSION' ? 90000 : 2500;
+    const timer = setTimeout(() => {
+      if (nativeUpdaterPending.has(reqId)) {
+        nativeUpdaterPending.delete(reqId);
+        resolve(null);
+      }
+    }, timeoutMs);
+
+    nativeUpdaterPending.set(reqId, res => {
+      clearTimeout(timer);
+      resolve(res);
+    });
+
+    try {
+      port.postMessage({ id: reqId, action, payload: payload || {} });
+    } catch (e) {
+      clearTimeout(timer);
+      nativeUpdaterPending.delete(reqId);
+      nativeUpdaterPort = null;
+      resolve(null);
+    }
+  });
+}
+
+async function runSilentUpdateCheck(force) {
+  if (!U || typeof U.checkForUpdate !== 'function') return null;
+  if (U.isStoreManaged(chrome)) return null;
+  const enabled = await U.isAutoUpdateEnabled(chrome);
+  if (!enabled) return null;
+  if (!force) {
+    const cached = await U.getCachedUpdate(chrome);
+    if (cached && !U.isUpdateCacheStale(cached)) return cached.info;
+  }
+  try {
+    return await U.checkForUpdate(chrome);
+  } catch (e) {
+    return null;
+  }
+}
+
+function onExtensionInstalledUpdateHook() {
+  if (!U) return;
+  U.clearUpdateTaskState(chrome).catch(() => {});
+  runSilentUpdateCheck(true).catch(() => {});
+}
+
+function ensureUpdateCheckAlarm() {
+  if (!U || !chrome.alarms || typeof chrome.alarms.create !== 'function') return;
+  if (typeof chrome.alarms.get === 'function') {
+    try {
+      chrome.alarms.get(UPDATE_CHECK_ALARM_NAME, existing => {
+        if (!existing) {
+          chrome.alarms.create(UPDATE_CHECK_ALARM_NAME, {
+            periodInMinutes: UPDATE_CHECK_PERIOD_MINUTES
+          });
+        }
+      });
+      return;
+    } catch (e) {
+      /* fallback */
+    }
+  }
+  chrome.alarms.create(UPDATE_CHECK_ALARM_NAME, {
+    periodInMinutes: UPDATE_CHECK_PERIOD_MINUTES
+  });
+}
+ensureUpdateCheckAlarm();
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (!message || !U) return;
+  if (message.type === UPDATE_CHECK_MESSAGE) {
+    U.checkForUpdate(chrome, { force: !!message.force })
+      .then(info => sendResponse({ ok: true, info }))
+      .catch(error =>
+        sendResponse({ ok: false, error: (error && error.message) || String(error) })
+      );
+    return true;
+  }
+  if (message.type === UPDATE_PING_HOST_MESSAGE) {
+    sendNativeUpdaterRequest('PING', {})
+      .then(res =>
+        sendResponse({
+          ok: Boolean(res && res.status === 'ok'),
+          hostVersion: (res && res.data && res.data.version) || '',
+          platform: (res && res.data && res.data.platform) || ''
+        })
+      )
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (message.type === UPDATE_GET_STATE_MESSAGE) {
+    Promise.all([
+      U.getCachedUpdate(chrome),
+      U.getUpdateTaskState(chrome),
+      U.isAutoUpdateEnabled(chrome)
+    ])
+      .then(([cached, task, autoEnabled]) =>
+        sendResponse({
+          ok: true,
+          storeManaged: U.isStoreManaged(chrome),
+          currentVersion: U.getCurrentVersion(chrome),
+          extensionId: (chrome.runtime && chrome.runtime.id) || '',
+          autoEnabled,
+          cached,
+          task
+        })
+      )
+      .catch(error =>
+        sendResponse({ ok: false, error: (error && error.message) || String(error) })
+      );
+    return true;
+  }
+  if (message.type === UPDATE_RUN_MESSAGE) {
+    U.runBackgroundUpdateTask(
+      chrome,
+      message.payload || {},
+      reqPayload => sendNativeUpdaterRequest('AUTO_UPDATE_EXTENSION', reqPayload),
+      {
+        // 热重载前先排空原生标签同步写入队列，防止截断正在提交的分片
+        waitIdleFn: () => nativeQueue(() => Promise.resolve())
+      }
+    )
+      .then(result =>
+        sendResponse({
+          ok: result.success,
+          handledByBackground: true,
+          ...result
+        })
+      )
+      .catch(error =>
+        sendResponse({
+          ok: false,
+          handledByBackground: true,
+          message: (error && error.message) || String(error)
+        })
+      );
+    return true;
+  }
 });
 
 // 设置页先持久化意图，再由闹钟触发实际书签写入。若扩展重载丢失闹钟，

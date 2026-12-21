@@ -14,10 +14,12 @@ export default [
         BMAnalyzer: 'readonly',
         BM_CONST: 'readonly',
         BM_RULES: 'readonly',
+        BMUpdater: 'readonly',
         BMPinyin: 'readonly',
         BMPopupDnd: 'readonly',
         BMPopupModals: 'readonly',
         BMSearchEngine: 'readonly',
+        BMUpdater: 'readonly',
         UI: 'readonly'
       }
     },
@@ -37,7 +39,8 @@ export default [
         ...globals.serviceworker,
         ...globals.webextensions,
         BM_CONST: 'readonly',
-        BM_RULES: 'readonly'
+        BM_RULES: 'readonly',
+        BMUpdater: 'readonly'
       }
     }
   },

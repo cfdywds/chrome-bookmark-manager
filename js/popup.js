@@ -316,6 +316,32 @@ async function applyCustomRules(trigger) {
 // 跳到设置页的自定义规则界面（设置页「标签体系」分组，锚点 #opt-tags）。
 // 扩展没申请 tabs 权限，所以用 runtime.getContexts 找已打开的设置页：找到就激活它并只改 hash
 // （fragment 变化不重载文档，设置页里没保存的编辑不会丢），没找到才新开一个标签页。
+async function openOptionsSection(anchor) {
+  const base = chrome.runtime.getURL('options.html');
+  const target = base + (anchor || '');
+  try {
+    if (chrome.runtime && typeof chrome.runtime.getContexts === 'function') {
+      const contexts = await chrome.runtime.getContexts({ contextTypes: ['TAB'] });
+      const opened = contexts.find(ctx => (ctx.documentUrl || '').split('#')[0] === base);
+      if (opened && opened.tabId != null) {
+        await chrome.tabs.update(opened.tabId, { active: true, url: target });
+        return;
+      }
+    }
+  } catch (e) {
+    /* 查询失败就退回新开标签页 */
+  }
+  try {
+    await chrome.tabs.create({ url: target, active: true });
+  } catch (e) {
+    try {
+      chrome.runtime.openOptionsPage();
+    } catch (e2) {
+      toast('打开设置页失败，请从扩展菜单进入选项页', 'danger');
+    }
+  }
+}
+
 async function openCustomRuleSettings() {
   const base = chrome.runtime.getURL('options.html');
   const target = base + '#opt-tags';
@@ -340,6 +366,154 @@ async function openCustomRuleSettings() {
       toast('打开设置页失败，请从扩展菜单进入选项页', 'danger');
     }
   }
+}
+
+// ---------- 侧边栏轻量在线更新提示条 ----------
+let popupLatestUpdateInfo = null;
+
+function sendPopupUpdateMsg(message) {
+  return new Promise(resolve => {
+    try {
+      if (!chrome.runtime || typeof chrome.runtime.sendMessage !== 'function') {
+        resolve(null);
+        return;
+      }
+      chrome.runtime.sendMessage(message, res => {
+        const _err = chrome.runtime && chrome.runtime.lastError;
+        void _err;
+        resolve(res || null);
+      });
+    } catch (e) {
+      resolve(null);
+    }
+  });
+}
+
+async function refreshPopupUpdateBanner() {
+  const banner = $('#updateBanner');
+  if (!banner || typeof BMUpdater === 'undefined') return;
+  const titleEl = $('#updateBannerTitle');
+  const detailEl = $('#updateBannerDetail');
+  const runBtn = $('#updateBannerRun');
+
+  const stateMsg =
+    (typeof BM_CONST !== 'undefined' && BM_CONST.MESSAGES && BM_CONST.MESSAGES.UPDATE_GET_STATE) ||
+    'bmUpdateGetState';
+  const dismissedKey =
+    (typeof BM_CONST !== 'undefined' &&
+      BM_CONST.STORAGE_KEYS &&
+      BM_CONST.STORAGE_KEYS.UPDATE_DISMISSED) ||
+    'bmUpdateDismissedVersion';
+
+  const [state, stored] = await Promise.all([
+    sendPopupUpdateMsg({ type: stateMsg }),
+    chrome.storage && chrome.storage.local
+      ? chrome.storage.local.get(dismissedKey).catch(() => ({}))
+      : Promise.resolve({})
+  ]);
+
+  if (!state || !state.ok || state.storeManaged) {
+    banner.classList.add('hidden');
+    return;
+  }
+
+  const task = state.task || null;
+  const info = (state.cached && state.cached.info) || null;
+  popupLatestUpdateInfo = info;
+
+  if (task && (task.status === 'updating' || task.status === 'reloading')) {
+    banner.classList.remove('hidden');
+    if (titleEl) {
+      titleEl.textContent =
+        task.status === 'reloading'
+          ? '更新完成，正在热重载…'
+          : '正在更新至 v' + (task.targetVersion || '');
+    }
+    if (detailEl) {
+      detailEl.textContent =
+        (task.stageText || '后台执行中…') + '（' + (Number(task.percent) || 0) + '%）';
+    }
+    if (runBtn) {
+      runBtn.disabled = true;
+      runBtn.textContent = '更新中…';
+    }
+    return;
+  }
+
+  const dismissedVer = String((stored && stored[dismissedKey]) || '').trim();
+  if (!info || !info.hasUpdate || dismissedVer === info.latestVersion) {
+    banner.classList.add('hidden');
+    return;
+  }
+
+  banner.classList.remove('hidden');
+  if (titleEl) titleEl.textContent = '发现新版本 v' + info.latestVersion;
+  if (detailEl) {
+    const firstLine = String(info.changelog || '')
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .find(Boolean);
+    detailEl.textContent = firstLine || '点击一键热更新或查看更新详情';
+  }
+  if (runBtn) {
+    runBtn.disabled = false;
+    runBtn.textContent = '立即更新';
+  }
+}
+
+function initPopupUpdateBanner() {
+  const banner = $('#updateBanner');
+  if (!banner) return;
+  const runMsg =
+    (typeof BM_CONST !== 'undefined' && BM_CONST.MESSAGES && BM_CONST.MESSAGES.UPDATE_RUN) ||
+    'bmUpdateRun';
+  const dismissedKey =
+    (typeof BM_CONST !== 'undefined' &&
+      BM_CONST.STORAGE_KEYS &&
+      BM_CONST.STORAGE_KEYS.UPDATE_DISMISSED) ||
+    'bmUpdateDismissedVersion';
+
+  $('#updateBannerDetailBtn')?.addEventListener('click', () => {
+    openOptionsSection('#opt-update');
+  });
+  $('#updateBannerDismiss')?.addEventListener('click', async () => {
+    banner.classList.add('hidden');
+    if (popupLatestUpdateInfo && popupLatestUpdateInfo.latestVersion && chrome.storage?.local) {
+      try {
+        await chrome.storage.local.set({ [dismissedKey]: popupLatestUpdateInfo.latestVersion });
+      } catch (e) {
+        /* noop */
+      }
+    }
+  });
+  $('#updateBannerRun')?.addEventListener('click', async () => {
+    const info = popupLatestUpdateInfo;
+    if (!info || !info.hasUpdate) {
+      openOptionsSection('#opt-update');
+      return;
+    }
+    const res = await sendPopupUpdateMsg({
+      type: runMsg,
+      payload: {
+        mode: 'native',
+        downloadUrl: info.acceleratedDownloadUrl || info.downloadUrl,
+        directDownloadUrl: info.downloadUrl,
+        latestVersion: info.latestVersion,
+        sha256: info.sha256,
+        extensionId: (chrome.runtime && chrome.runtime.id) || ''
+      }
+    });
+    if (res && res.ok) {
+      toast('本地文件已更新，正在热重载扩展…', 'ok');
+    } else if (res && res.needsNativeSetup) {
+      toast('请先在设置页安装一次原生更新助手（或下载离线 ZIP）', 'warn');
+      openOptionsSection('#opt-update');
+    } else {
+      toast((res && res.message) || '自动更新未完成，请在设置页查看详情', 'danger');
+    }
+  });
+
+  refreshPopupUpdateBanner().catch(() => {});
 }
 
 // 自定义确认弹层（由 js/popup-modals.js 实现，基于 UI.focusTrap 与 UI.releaseTrap，此处保留委托）
@@ -3979,6 +4153,7 @@ async function init() {
   } catch (e) {
     /* noop */
   }
+  initPopupUpdateBanner();
   registerShortcuts();
 
   // ---------- 拖拽排序 / 跨组移动 ----------
@@ -4056,6 +4231,12 @@ async function init() {
         } catch (e) {
           /* noop */
         }
+      }
+      if (
+        area === 'local' &&
+        (changes.bmUpdateCache || changes.bmUpdateTask || changes.bmUpdateDismissedVersion)
+      ) {
+        refreshPopupUpdateBanner().catch(() => {});
       }
       if (area === 'local' && changes.bmTags) {
         try {

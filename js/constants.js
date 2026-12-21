@@ -22,7 +22,12 @@
     NATIVE_SYNC_CONFIG: 'bmNativeTagSyncConfig',
     NATIVE_SYNC_CONFIG_REQUEST: 'bmNativeTagSyncConfigRequest',
     NATIVE_SYNC_URLS: 'bmNativeTagSyncUrls',
-    ERROR_LOG: 'bmErrorLog'
+    LAST_REORG_ROLLBACK: 'bmLastFolderReorgRollback',
+    ERROR_LOG: 'bmErrorLog',
+    AUTO_UPDATE_ENABLED: 'bmAutoUpdateEnabled',
+    UPDATE_CACHE: 'bmUpdateCache',
+    UPDATE_TASK: 'bmUpdateTask',
+    UPDATE_DISMISSED: 'bmUpdateDismissedVersion'
   });
 
   const MESSAGES = Object.freeze({
@@ -31,7 +36,11 @@
     NATIVE_SYNC: 'bmNativeTagSync',
     NATIVE_SYNC_WAKE: 'wakePendingSetting',
     BACKUP_IMPORT: 'bmBackupImportBookmark',
-    TRASH_MUTATION: 'bmTrashMutation'
+    TRASH_MUTATION: 'bmTrashMutation',
+    UPDATE_CHECK: 'bmUpdateCheck',
+    UPDATE_PING_HOST: 'bmUpdatePingHost',
+    UPDATE_RUN: 'bmUpdateRun',
+    UPDATE_GET_STATE: 'bmUpdateGetState'
   });
 
   const LIMITS = Object.freeze({
@@ -44,7 +53,12 @@
     NATIVE_SYNC_PROTOCOL: 'BMN1',
     NATIVE_SYNC_BUCKETS: 32,
     NATIVE_SYNC_CHUNK_CHARS: 180,
-    NATIVE_SYNC_ROOT_TITLE: '书签管家同步数据（请勿修改）'
+    NATIVE_SYNC_ROOT_TITLE: '书签管家同步数据（请勿修改）',
+    UPDATE_REPO: 'cfdywds/chrome-bookmark-manager',
+    UPDATE_NATIVE_HOST: 'com.bookmarkmanager.updater',
+    UPDATE_CHECK_PERIOD_MINUTES: 360,
+    UPDATE_CACHE_TTL_MS: 10 * 60 * 1000,
+    UPDATE_TASK_STALE_MS: 90 * 1000
   });
 
   global.BM_CONST = Object.freeze({ STORAGE_KEYS, MESSAGES, LIMITS });

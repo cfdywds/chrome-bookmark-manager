@@ -24,10 +24,18 @@ describe('扩展权限', () => {
     expect(manifest.permissions).not.toContain('tabs');
   });
 
-  it('保留核心权限（书签、存储、侧边栏、图标）', () => {
-    for (const permission of ['bookmarks', 'storage', 'alarms', 'favicon', 'sidePanel']) {
+  it('保留核心权限（书签、存储、侧边栏、图标、原生更新通道）且不声明永久 host_permissions', () => {
+    for (const permission of [
+      'bookmarks',
+      'storage',
+      'alarms',
+      'favicon',
+      'sidePanel',
+      'nativeMessaging'
+    ]) {
       expect(manifest.permissions).toContain(permission);
     }
+    expect(manifest).not.toHaveProperty('host_permissions');
   });
 });
 

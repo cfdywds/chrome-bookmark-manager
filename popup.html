@@ -169,6 +169,26 @@
         </button>
       </nav>
 
+      <div id="updateBanner" class="update-banner hidden" role="status" aria-live="polite">
+        <div class="update-banner-copy">
+          <strong id="updateBannerTitle">发现新版本</strong>
+          <span id="updateBannerDetail"></span>
+        </div>
+        <div class="update-banner-actions">
+          <button id="updateBannerRun" class="btn small primary" type="button">立即更新</button>
+          <button id="updateBannerDetailBtn" class="btn small ghost" type="button">详情</button>
+          <button
+            id="updateBannerDismiss"
+            class="icon-btn dark"
+            type="button"
+            data-tip="忽略此版本提示"
+            aria-label="忽略此版本提示"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+
       <main id="content" role="tabpanel" aria-label="书签内容区">
         <div class="loading" role="status">正在扫描书签…</div>
       </main>
@@ -458,6 +478,11 @@
             <b>新标签页模式控制</b
             >——在设置页可自由选择：完整工作台模式、极简居中搜索模式、或关闭接管（秒级无感跳转指定主页）
           </div>
+          <div class="help-item">
+            <b>在线自动更新</b>——后台每 6 小时静默检测新版本；打开设置页「在线更新」按 3
+            步安装一次原生助手即可一键原地热更新（也可下载离线 ZIP
+            覆盖原目录后重载），全程保留书签、标签、隐藏与回收站数据
+          </div>
         </div>
 
         <div class="help-group">
@@ -491,6 +516,7 @@
     <script defer src="js/rules-data.js"></script>
     <script defer src="js/lib.js"></script>
     <script defer src="js/ui.js"></script>
+    <script defer src="js/updater.js"></script>
     <script defer src="js/analyzer.js"></script>
     <script defer src="js/popup-modals.js"></script>
     <script defer src="js/popup-dnd.js"></script>

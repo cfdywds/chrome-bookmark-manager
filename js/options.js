@@ -899,6 +899,7 @@ async function exportBackup() {
     setTimeout(() => URL.revokeObjectURL(url), 2000);
     notifySaved('已导出 ' + result.count + ' 个书签备份 ✓');
     setBackupMsg('', '');
+    return true;
   } catch (e) {
     setBackupMsg('导出失败：' + (e.message || e), 'err');
     try {
@@ -906,6 +907,7 @@ async function exportBackup() {
     } catch (ignored) {
       /* ignore */
     }
+    return false;
   }
 }
 
@@ -1048,6 +1050,149 @@ function ensureHtmlInput() {
   return htmlFileInput;
 }
 
+function setReorgMsg(text, type) {
+  const el = $('#reorgMsg');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'settings-msg' + (type ? ' ' + type : '');
+}
+
+async function refreshReorgRollbackButton() {
+  const btn = $('#reorgRollback');
+  if (!btn || typeof BM === 'undefined' || !BM.getLastFolderReorgRollback) return;
+  const rec = await BM.getLastFolderReorgRollback();
+  btn.hidden = !rec;
+}
+
+let reorgFileInput = null;
+function ensureReorgInput() {
+  if (reorgFileInput) return reorgFileInput;
+  reorgFileInput = document.createElement('input');
+  reorgFileInput.type = 'file';
+  reorgFileInput.accept = 'application/json,.json';
+  reorgFileInput.hidden = true;
+  document.body.appendChild(reorgFileInput);
+  reorgFileInput.addEventListener('change', async () => {
+    const file = reorgFileInput.files && reorgFileInput.files[0];
+    reorgFileInput.value = '';
+    if (!file) return;
+    const button = $('#reorgImport');
+    const rollbackBtn = $('#reorgRollback');
+    if (button) button.disabled = true;
+    if (rollbackBtn) rollbackBtn.disabled = true;
+    try {
+      const jsonText = await file.text();
+      const preview = await BM.applyFolderReorgPlan(jsonText, { dryRun: true });
+      if (preview.willMove === 0 && preview.newFolders === 0 && preview.pruneFolders === 0) {
+        const msg = preview.missing
+          ? `未发生目录变更（已在位 ${preview.unchanged} 条，未匹配 ${preview.missing} 条）。`
+          : '当前书签目录已符合该方案，无需移动。';
+        setReorgMsg(msg, 'ok');
+        notifySaved(msg, 'ok');
+        return;
+      }
+      const domainLabel =
+        preview.syncDomain === 'account'
+          ? 'Google 账号同步书签容器'
+          : preview.syncDomain === 'local'
+            ? '本地书签容器'
+            : '当前书签容器';
+      const choice = await confirmDialog({
+        title: '确认执行书签目录重组？',
+        message:
+          `目标位置：<b>${domainLabel}</b><br>` +
+          `将新建 <b>${preview.newFolders}</b> 个目录，移动 <b>${preview.willMove}</b> 条书签` +
+          (preview.unchanged ? `（已在位 ${preview.unchanged} 条）` : '') +
+          (preview.missing ? `，跳过未匹配 ${preview.missing} 条` : '') +
+          `，并清理 <b>${preview.pruneFolders}</b> 个变空旧目录。<br>` +
+          '全程仅移动不重建，<b>100% 保留标签与隐藏状态</b>，同步数据目录自动受保护。',
+        confirmText: '先备份并执行',
+        thirdText: '直接执行',
+        danger: false
+      });
+      if (!choice) return;
+      if (choice === true) {
+        setReorgMsg('正在导出 JSON 备份…', '');
+        const backedUp = await exportBackup();
+        if (!backedUp) {
+          setReorgMsg('JSON 备份导出失败，已取消目录重组。', 'err');
+          return;
+        }
+      }
+      setReorgMsg('正在整理目录…', '');
+      const result = await BM.applyFolderReorgPlan(jsonText, {
+        dryRun: false,
+        onProgress: ({ done, total }) => {
+          setReorgMsg(`正在移动书签 ${done}/${total}…`, '');
+        }
+      });
+      await refreshReorgRollbackButton();
+      const summary =
+        `重组完成：移动 ${result.moved} 条书签、新建 ${result.newFolders} 个目录、清理 ${result.prunedFolders} 个空旧目录` +
+        (result.failed ? `（失败 ${result.failed} 条）` : '') +
+        ' ✓';
+      setReorgMsg(summary, result.failed ? 'warn' : 'ok');
+      notifySaved(summary, result.failed ? 'warn' : 'ok');
+    } catch (e) {
+      setReorgMsg('重组失败：' + (e.message || e), 'err');
+      try {
+        BM.logError('folder-reorg', e);
+      } catch (ignored) {
+        /* ignore */
+      }
+    } finally {
+      if (button) button.disabled = false;
+      if (rollbackBtn) rollbackBtn.disabled = false;
+    }
+  });
+  return reorgFileInput;
+}
+
+async function rollbackFolderReorg() {
+  const button = $('#reorgImport');
+  const rollbackBtn = $('#reorgRollback');
+  if (button) button.disabled = true;
+  if (rollbackBtn) rollbackBtn.disabled = true;
+  try {
+    const rec = await BM.getLastFolderReorgRollback();
+    if (!rec) {
+      setReorgMsg('没有可撤销的目录重组记录。', '');
+      await refreshReorgRollbackButton();
+      return;
+    }
+    const confirmed = await confirmDialog({
+      title: '撤销上次书签目录重组？',
+      message: `将把上次重组的书签移回原来的文件夹路径，并清理变空的新建目录。`,
+      confirmText: '确认撤销',
+      danger: false
+    });
+    if (!confirmed) return;
+    setReorgMsg('正在恢复原目录结构…', '');
+    const result = await BM.rollbackLastFolderReorg(({ done, total }) => {
+      setReorgMsg(`正在恢复书签 ${done}/${total}…`, '');
+    });
+    await refreshReorgRollbackButton();
+    const parts = [`已恢复 ${result.moved} 条书签至原目录`];
+    if (result.prunedFolders) parts.push(`清理 ${result.prunedFolders} 个空目录`);
+    if (result.missing) parts.push(`跳过未匹配 ${result.missing} 条`);
+    const summary =
+      parts.join('、') + (result.failed ? `（失败 ${result.failed} 条，可重试撤销）` : ' ✓');
+    const level = result.failed ? 'warn' : 'ok';
+    setReorgMsg(summary, level);
+    notifySaved(summary, level);
+  } catch (e) {
+    setReorgMsg('撤销失败：' + (e.message || e), 'err');
+    try {
+      BM.logError('folder-reorg-rollback', e);
+    } catch (ignored) {
+      /* ignore */
+    }
+  } finally {
+    if (button) button.disabled = false;
+    if (rollbackBtn) rollbackBtn.disabled = false;
+  }
+}
+
 async function clearTrash() {
   const records = (await BM.getTrash()) || [];
   if (!records.length) {
@@ -1169,6 +1314,7 @@ async function load() {
     renderTagSyncStatus(tagSyncStatus);
     renderTagSyncDiagnostics();
     fillNtAppearance(r[NT_APPEARANCE_KEY]);
+    await refreshReorgRollbackButton();
     renderSectionStatuses();
   } catch (e) {
     console.warn('[书签管家] 读取设置失败', e);
@@ -1770,8 +1916,15 @@ function initOptionsNav() {
   }
   // 带 hash 打开（例如从面板点「自定义规则」跳过来）时显式滚到目标分组：分组内容渲染后位置会变，
   // 不能只靠浏览器原生锚点；设置页已打开时面板只改 hash、不重载文档，所以还要跟着 hashchange 滚。
+  const expandFoldForHash = id => {
+    if (id === 'opt-tags') {
+      const fold = $('#optRulesFold');
+      if (fold) fold.open = true;
+    }
+  };
   const initialId = (window.location.hash || '').slice(1);
   if (initialId && document.getElementById(initialId)) {
+    expandFoldForHash(initialId);
     setActiveNav(initialId);
     requestAnimationFrame(() => jumpToSection(initialId, false));
   } else {
@@ -1779,7 +1932,10 @@ function initOptionsNav() {
   }
   window.addEventListener('hashchange', () => {
     const id = (window.location.hash || '').slice(1);
-    if (id && document.getElementById(id)) jumpToSection(id, true);
+    if (id && document.getElementById(id)) {
+      expandFoldForHash(id);
+      jumpToSection(id, true);
+    }
   });
 }
 
@@ -1849,12 +2005,436 @@ function renderSectionStatuses() {
       (selectedOptionText($('#setNtTheme')) || '跟随系统')
   );
 
+  renderUpdateSectionStatus();
+
   setSectionStatus(
     'danger',
     profile
       ? '当前配置：' + (profile.name || '未命名') + ' · 删除后不可恢复'
       : '删除 / 清理类操作集中在此'
   );
+}
+
+// ---------- 在线自动更新（多源竞速探测 + Native Messaging 原地热更新） ----------
+const UPDATE_MSG_CHECK =
+  (typeof BM_CONST !== 'undefined' && BM_CONST.MESSAGES && BM_CONST.MESSAGES.UPDATE_CHECK) ||
+  'bmUpdateCheck';
+const UPDATE_MSG_PING =
+  (typeof BM_CONST !== 'undefined' && BM_CONST.MESSAGES && BM_CONST.MESSAGES.UPDATE_PING_HOST) ||
+  'bmUpdatePingHost';
+const UPDATE_MSG_RUN =
+  (typeof BM_CONST !== 'undefined' && BM_CONST.MESSAGES && BM_CONST.MESSAGES.UPDATE_RUN) ||
+  'bmUpdateRun';
+const UPDATE_MSG_STATE =
+  (typeof BM_CONST !== 'undefined' && BM_CONST.MESSAGES && BM_CONST.MESSAGES.UPDATE_GET_STATE) ||
+  'bmUpdateGetState';
+const AUTO_UPDATE_KEY =
+  (typeof BM_CONST !== 'undefined' &&
+    BM_CONST.STORAGE_KEYS &&
+    BM_CONST.STORAGE_KEYS.AUTO_UPDATE_ENABLED) ||
+  'bmAutoUpdateEnabled';
+const UPDATE_TASK_KEY =
+  (typeof BM_CONST !== 'undefined' && BM_CONST.STORAGE_KEYS && BM_CONST.STORAGE_KEYS.UPDATE_TASK) ||
+  'bmUpdateTask';
+const UPDATE_CACHE_KEY =
+  (typeof BM_CONST !== 'undefined' &&
+    BM_CONST.STORAGE_KEYS &&
+    BM_CONST.STORAGE_KEYS.UPDATE_CACHE) ||
+  'bmUpdateCache';
+
+let updatePanelState = {
+  storeManaged: false,
+  currentVersion: '',
+  extensionId: '',
+  autoEnabled: true,
+  hostConnected: null,
+  hostVersion: '',
+  info: null,
+  task: null
+};
+
+function sendRuntimeMessageSafe(message) {
+  return new Promise(resolve => {
+    try {
+      if (!chrome.runtime || typeof chrome.runtime.sendMessage !== 'function') {
+        resolve(null);
+        return;
+      }
+      chrome.runtime.sendMessage(message, res => {
+        const _err = chrome.runtime && chrome.runtime.lastError;
+        void _err;
+        resolve(res || null);
+      });
+    } catch (e) {
+      resolve(null);
+    }
+  });
+}
+
+function setUpdateStatusMsg(text, kind) {
+  const el = $('#updStatusMsg');
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'settings-msg' + (kind ? ' ' + kind : '');
+}
+
+function renderUpdateSectionStatus() {
+  if (!$('#opt-update')) return;
+  if (updatePanelState.storeManaged) {
+    setSectionStatus('update', '商店托管自动更新', 'ok');
+    return;
+  }
+  if (updatePanelState.info && updatePanelState.info.hasUpdate) {
+    setSectionStatus('update', '发现新版本 v' + updatePanelState.info.latestVersion, 'warn');
+    return;
+  }
+  const hostText =
+    updatePanelState.hostConnected === true
+      ? '原生助手已就绪'
+      : updatePanelState.hostConnected === false
+        ? '未安装原生助手'
+        : '检测中';
+  setSectionStatus('update', hostText, updatePanelState.hostConnected === true ? 'ok' : '');
+}
+
+function renderUpdateTaskProgress(task) {
+  const wrap = $('#updTaskProgress');
+  const bar = $('#updProgressBar');
+  const text = $('#updProgressText');
+  if (!wrap || !bar || !text) return;
+  if (!task || !task.status || task.status === 'idle') {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  const percent = Math.max(0, Math.min(100, Number(task.percent) || 0));
+  bar.style.width = percent + '%';
+  const track = wrap.querySelector('.tag-sync-progress-track');
+  if (track) track.setAttribute('aria-valuenow', String(percent));
+  text.textContent = (task.stageText || '正在处理更新…') + '（' + percent + '%）';
+}
+
+function renderUpdatePanel() {
+  const verEl = $('#updCurrentVersion');
+  const idEl = $('#updExtensionId');
+  const badge = $('#updHostBadge');
+  const autoBox = $('#setAutoUpdate');
+  const releaseBox = $('#updReleaseBox');
+  const guideBox = $('#updHelperGuide');
+  const runBtn = $('#updRunAuto');
+  const checkBtn = $('#updCheckNow');
+
+  if (verEl)
+    verEl.textContent = updatePanelState.currentVersion
+      ? 'v' + updatePanelState.currentVersion
+      : '-';
+  if (idEl) idEl.textContent = updatePanelState.extensionId || '-';
+  if (autoBox) {
+    autoBox.checked = updatePanelState.autoEnabled !== false;
+    autoBox.disabled = !!updatePanelState.storeManaged;
+  }
+
+  if (badge) {
+    if (updatePanelState.storeManaged) {
+      badge.textContent = '商店托管';
+      badge.className = 'update-badge ok';
+    } else if (updatePanelState.hostConnected === true) {
+      badge.textContent =
+        '已激活' + (updatePanelState.hostVersion ? ' v' + updatePanelState.hostVersion : '');
+      badge.className = 'update-badge ok';
+    } else if (updatePanelState.hostConnected === false) {
+      badge.textContent = '未安装';
+      badge.className = 'update-badge warn';
+    } else {
+      badge.textContent = '检测中…';
+      badge.className = 'update-badge';
+    }
+  }
+
+  const info = updatePanelState.info;
+  if (releaseBox) {
+    if (!updatePanelState.storeManaged && info && info.hasUpdate) {
+      releaseBox.hidden = false;
+      const titleEl = $('#updLatestTitle');
+      const pubEl = $('#updPublishedAt');
+      const logEl = $('#updChangelog');
+      if (titleEl)
+        titleEl.textContent =
+          '发现新版本 v' + info.latestVersion + (info.sizeText ? ' · ' + info.sizeText : '');
+      if (pubEl) pubEl.textContent = info.publishedAt ? '发布于 ' + info.publishedAt : '';
+      // release notes 属于不可信输入，严格使用 textContent 纯文本渲染
+      if (logEl) logEl.textContent = info.changelog || '常规功能优化与稳定性修复';
+    } else {
+      releaseBox.hidden = true;
+    }
+  }
+
+  const isRunning = !!(updatePanelState.task && updatePanelState.task.status === 'updating');
+  if (runBtn) {
+    runBtn.disabled = isRunning;
+    runBtn.textContent = isRunning
+      ? '后台更新中…'
+      : updatePanelState.hostConnected === false
+        ? '安装助手后一键更新'
+        : '一键热更新';
+  }
+  if (checkBtn) checkBtn.disabled = isRunning || !!updatePanelState.storeManaged;
+
+  renderUpdateTaskProgress(updatePanelState.task);
+
+  const unixCmdEl = $('#updUnixCmd');
+  if (unixCmdEl) {
+    const extId = updatePanelState.extensionId;
+    unixCmdEl.textContent = extId
+      ? 'chmod +x ./bookmark-manager-updater && ./bookmark-manager-updater --register --extension-id=' +
+        extId
+      : 'chmod +x ./bookmark-manager-updater && ./bookmark-manager-updater --register';
+  }
+
+  if (guideBox) {
+    if (updatePanelState.storeManaged) {
+      guideBox.hidden = true;
+    } else {
+      guideBox.hidden = false;
+      if (updatePanelState.hostConnected === true) {
+        guideBox.open = false;
+      } else if (
+        updatePanelState.hostConnected === false ||
+        (updatePanelState.task && updatePanelState.task.status === 'needs_native')
+      ) {
+        guideBox.open = true;
+      }
+    }
+  }
+
+  renderUpdateSectionStatus();
+}
+
+function detectHostPlatform() {
+  const ua = String((navigator && (navigator.userAgent || navigator.platform)) || '').toLowerCase();
+  if (ua.includes('mac')) return 'mac';
+  if (ua.includes('linux') && !ua.includes('android')) return 'linux';
+  return 'win';
+}
+
+function selectUpdatePlatform(plat) {
+  const target = plat === 'mac' || plat === 'linux' ? plat : 'win';
+  document.querySelectorAll('.update-plat-btn').forEach(btn => {
+    const active = btn.dataset.plat === target;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  const winPanel = $('#updStepWin');
+  const unixPanel = $('#updStepUnix');
+  if (winPanel) winPanel.hidden = target !== 'win';
+  if (unixPanel) unixPanel.hidden = target === 'win';
+}
+
+async function pingUpdateHostNow(silent) {
+  const res = await sendRuntimeMessageSafe({ type: UPDATE_MSG_PING });
+  updatePanelState.hostConnected = Boolean(res && res.ok);
+  updatePanelState.hostVersion = (res && res.hostVersion) || '';
+  renderUpdatePanel();
+  if (!silent) {
+    setUpdateStatusMsg(
+      updatePanelState.hostConnected
+        ? '本地原生更新助手已连通，支持一键无感热更新'
+        : '未检测到本地原生更新助手，可按下方指引安装一次',
+      updatePanelState.hostConnected ? 'ok' : ''
+    );
+  }
+  return updatePanelState.hostConnected;
+}
+
+async function loadUpdatePanel() {
+  if (!$('#opt-update')) return;
+  try {
+    updatePanelState.currentVersion = chrome.runtime.getManifest().version || '';
+    updatePanelState.extensionId = chrome.runtime.id || '';
+  } catch (e) {
+    /* noop */
+  }
+  const state = await sendRuntimeMessageSafe({ type: UPDATE_MSG_STATE });
+  if (state && state.ok) {
+    updatePanelState.storeManaged = !!state.storeManaged;
+    updatePanelState.currentVersion = state.currentVersion || updatePanelState.currentVersion;
+    updatePanelState.extensionId = state.extensionId || updatePanelState.extensionId;
+    updatePanelState.autoEnabled = state.autoEnabled !== false;
+    updatePanelState.info = (state.cached && state.cached.info) || null;
+    updatePanelState.task = state.task || null;
+  }
+  renderUpdatePanel();
+  if (!updatePanelState.storeManaged) {
+    await pingUpdateHostNow(true);
+  }
+}
+
+async function handleCheckUpdateNow() {
+  const btn = $('#updCheckNow');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '检查中…';
+  }
+  setUpdateStatusMsg('正在多源并发检查最新版本…', '');
+  try {
+    const res = await sendRuntimeMessageSafe({ type: UPDATE_MSG_CHECK, force: true });
+    if (!res || !res.ok || !res.info) {
+      setUpdateStatusMsg('检查更新失败，请检查网络连通性后重试', 'err');
+      return;
+    }
+    if (res.info.storeManaged) {
+      updatePanelState.storeManaged = true;
+      setUpdateStatusMsg('当前为商店安装版本，由浏览器自动静默更新', 'ok');
+      renderUpdatePanel();
+      return;
+    }
+    updatePanelState.info = res.info;
+    renderUpdatePanel();
+    if (res.info.hasUpdate) {
+      setUpdateStatusMsg('发现新版本 v' + res.info.latestVersion + '，可点击上方按钮升级', 'ok');
+    } else {
+      setUpdateStatusMsg('当前已是最新版本（v' + res.info.currentVersion + '）', 'ok');
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '立即检查更新';
+    }
+  }
+}
+
+async function handleRunExtensionUpdate(mode) {
+  const info = updatePanelState.info;
+  if (!info || !info.hasUpdate) {
+    setUpdateStatusMsg('请先点击「立即检查更新」获取最新版本信息', 'err');
+    return;
+  }
+  setUpdateStatusMsg(
+    mode === 'fallback_download' ? '正在拉起浏览器下载离线更新包…' : '已交由后台托管执行更新…',
+    ''
+  );
+  const res = await sendRuntimeMessageSafe({
+    type: UPDATE_MSG_RUN,
+    payload: {
+      mode: mode || 'native',
+      downloadUrl: info.acceleratedDownloadUrl || info.downloadUrl,
+      directDownloadUrl: info.downloadUrl,
+      latestVersion: info.latestVersion,
+      sha256: info.sha256,
+      extensionId: updatePanelState.extensionId
+    }
+  });
+  if (res && res.ok) {
+    setUpdateStatusMsg(res.message || '更新完成，即将自动热重载扩展…', 'ok');
+  } else if (res && res.needsNativeSetup) {
+    updatePanelState.hostConnected = false;
+    setUpdateStatusMsg(res.message || '未检测到本地原生更新助手，请先安装一次', '');
+  } else if (res && res.fallbackDownload) {
+    setUpdateStatusMsg(res.message || '已开始下载离线更新包', 'ok');
+  } else {
+    setUpdateStatusMsg((res && res.message) || '更新未能完成，请重试或下载离线 ZIP', 'err');
+  }
+  renderUpdatePanel();
+}
+
+function openExternalUrlSafe(url) {
+  if (!url || !/^https:\/\//i.test(url)) return;
+  try {
+    if (chrome.tabs && typeof chrome.tabs.create === 'function') {
+      chrome.tabs.create({ url });
+      return;
+    }
+  } catch (e) {
+    /* fallback */
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+function bindUpdatePanelEvents() {
+  selectUpdatePlatform(detectHostPlatform());
+  document.querySelectorAll('.update-plat-btn').forEach(btn => {
+    btn.addEventListener('click', () => selectUpdatePlatform(btn.dataset.plat));
+  });
+  $('#updCopyUnixCmd')?.addEventListener('click', async () => {
+    const cmd = ($('#updUnixCmd') && $('#updUnixCmd').textContent) || '';
+    if (!cmd) return;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setUpdateStatusMsg('已复制注册命令，在解压目录打开终端粘贴运行即可', 'ok');
+    } catch (e) {
+      setUpdateStatusMsg('复制失败，请手动选中上方命令复制', 'err');
+    }
+  });
+  $('#updCheckNow')?.addEventListener('click', handleCheckUpdateNow);
+  $('#updPingHost')?.addEventListener('click', () => pingUpdateHostNow(false));
+  $('#updRunAuto')?.addEventListener('click', () => handleRunExtensionUpdate('native'));
+  $('#updDownloadZip')?.addEventListener('click', () =>
+    handleRunExtensionUpdate('fallback_download')
+  );
+  $('#updOpenExtensions')?.addEventListener('click', () => {
+    try {
+      chrome.tabs.create({ url: 'chrome://extensions/?id=' + (chrome.runtime.id || '') });
+    } catch (e) {
+      setUpdateStatusMsg('请手动在地址栏打开 chrome://extensions/', '');
+    }
+  });
+  $('#updCopyId')?.addEventListener('click', async () => {
+    const id = updatePanelState.extensionId;
+    if (!id) return;
+    try {
+      await navigator.clipboard.writeText(id);
+      setUpdateStatusMsg('已复制扩展 ID：' + id, 'ok');
+    } catch (e) {
+      setUpdateStatusMsg('复制失败，请手动选中复制扩展 ID', 'err');
+    }
+  });
+  $('#setAutoUpdate')?.addEventListener('change', async event => {
+    const enabled = !!event.target.checked;
+    updatePanelState.autoEnabled = enabled;
+    try {
+      await chrome.storage.local.set({ [AUTO_UPDATE_KEY]: enabled });
+      setUpdateStatusMsg(enabled ? '已开启后台自动检查更新' : '已关闭后台自动检查更新', 'ok');
+    } catch (e) {
+      setUpdateStatusMsg('保存更新设置失败', 'err');
+    }
+  });
+  $('#updDownloadWinHelper')?.addEventListener('click', () => {
+    const helper =
+      updatePanelState.info &&
+      updatePanelState.info.helpers &&
+      updatePanelState.info.helpers.windowsInstaller;
+    const url =
+      (helper && (helper.acceleratedDownloadUrl || helper.downloadUrl)) ||
+      'https://github.com/cfdywds/chrome-bookmark-manager/releases/latest';
+    openExternalUrlSafe(url);
+  });
+  $('#updOpenReleasePage')?.addEventListener('click', () => {
+    const url =
+      (updatePanelState.info && updatePanelState.info.releasePageUrl) ||
+      'https://github.com/cfdywds/chrome-bookmark-manager/releases/latest';
+    openExternalUrlSafe(url);
+  });
+
+  try {
+    if (chrome.storage && chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local') return;
+        let touched = false;
+        if (changes[UPDATE_TASK_KEY]) {
+          updatePanelState.task = changes[UPDATE_TASK_KEY].newValue || null;
+          touched = true;
+        }
+        if (changes[UPDATE_CACHE_KEY]) {
+          const next = changes[UPDATE_CACHE_KEY].newValue;
+          updatePanelState.info = (next && next.info) || null;
+          touched = true;
+        }
+        if (touched) renderUpdatePanel();
+      });
+    }
+  } catch (e) {
+    /* noop */
+  }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -1910,6 +2490,8 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#htmlImport')?.addEventListener('click', () => ensureHtmlInput().click());
   $('#backupExport').addEventListener('click', exportBackup);
   $('#backupImport').addEventListener('click', () => ensureBackupInput().click());
+  $('#reorgImport')?.addEventListener('click', () => ensureReorgInput().click());
+  $('#reorgRollback')?.addEventListener('click', rollbackFolderReorg);
   $('#trashClear').addEventListener('click', clearTrash);
   $('#settingsSave').addEventListener('click', saveWithLlmPermission);
   $('#settingsTest').addEventListener('click', testConnection);
@@ -1975,6 +2557,8 @@ document.addEventListener('DOMContentLoaded', () => {
     $('#setNtBgHex').value = NT_DEFAULT_BG;
     await persistNtAppearance('已重置为默认背景色');
   });
+  bindUpdatePanelEvents();
+  loadUpdatePanel().catch(() => {});
   load()
     .then(renderSectionStatuses)
     .catch(e => console.warn('[书签管家] 读取设置失败', e));

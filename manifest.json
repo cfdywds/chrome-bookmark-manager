@@ -10,7 +10,8 @@
     "favicon",
     "sidePanel",
     "activeTab",
-    "contextMenus"
+    "contextMenus",
+    "nativeMessaging"
   ],
   "commands": {
     "quick-save": {

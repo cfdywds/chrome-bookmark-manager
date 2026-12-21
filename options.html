@@ -9,11 +9,10 @@
   </head>
   <body class="opt-body">
     <div class="opt-wrap">
-      <!-- ===== 设置分组导航（P2-3-1：桌面左侧 sticky 锚点导航，窄屏横向滚动）===== -->
+      <!-- ===== 设置分组导航（桌面左侧 sticky 锚点导航，窄屏横向滚动）===== -->
       <nav id="optNav" class="opt-nav" aria-label="设置分组导航"></nav>
 
-      <!-- 右侧主内容列：整列收敛为一个网格单元。若让导航与简介卡同处一行，
-           导航自身高度会把该行撑高，在简介卡与首个分组之间留下大片空白。 -->
+      <!-- 右侧主内容列：整列收敛为一个网格单元 -->
       <div class="opt-main">
         <div class="opt-hero">
           <h1>
@@ -32,9 +31,7 @@
             ></span>
             书签管家 · 设置
           </h1>
-          <p>
-            <b id="optVersion"></b> · 所有数据仅保存在你的浏览器本地 · 修改即时生效，无需手动保存
-          </p>
+          <p><b id="optVersion"></b> · 数据仅保存在本机 · 修改即时生效</p>
         </div>
 
         <!-- ===== 分组 1：AI 分类 ===== -->
@@ -63,7 +60,7 @@
                 <button
                   class="help-dot"
                   type="button"
-                  data-tip="不配置 AI 服务商时，普通书签管理和本地规则仍可使用。"
+                  data-tip="不配置 AI 服务商时，普通书签管理和本地规则仍可使用。API Key 仅保存在本地，不会同步或发送给扩展开发者。"
                   aria-label="不配置 AI 服务商时，普通书签管理和本地规则仍可使用。"
                 >
                   ?
@@ -73,37 +70,10 @@
             <span class="section-status" data-status-for="ai"></span>
           </div>
 
-          <div class="opt-card">
-            <div class="opt-card-head">
-              <span class="opt-card-icon"
-                ><svg
-                  class="ico"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <use href="icons/sprite.svg#i-gear" /></svg
-              ></span>
-              <div>
-                <div class="opt-card-title">
-                  LLM 服务商配置
-                  <button
-                    class="help-dot"
-                    type="button"
-                    data-tip="API Key 仅保存在本地，不会同步或发送给扩展开发者。保存配置或测试连接时，会请求当前 API 域名的网络访问权限；AI 仅发送标题与 URL 的域名、路径。"
-                  >
-                    ?
-                  </button>
-                </div>
-              </div>
-            </div>
+          <div class="opt-card opt-card-compact">
             <div class="llm-profile-bar">
               <div class="form-row">
-                <label>已保存的配置</label>
+                <label>当前配置</label>
                 <select id="setProfile"></select>
               </div>
               <div class="profile-actions">
@@ -111,7 +81,7 @@
               </div>
             </div>
             <div class="opt-grid">
-              <div class="form-row form-row-wide">
+              <div class="form-row">
                 <label>配置名称</label>
                 <input
                   id="setProfileName"
@@ -134,7 +104,7 @@
                   <option value="custom">自定义</option>
                 </select>
               </div>
-              <div class="form-row">
+              <div class="form-row form-row-wide">
                 <label>Base URL</label>
                 <input
                   id="setBase"
@@ -229,7 +199,7 @@
                 <button
                   class="help-dot"
                   type="button"
-                  data-tip="AI 打标、建议标签和收敛仅使用固定标签池内的标签。"
+                  data-tip="AI 打标、建议标签和收敛仅使用固定标签池内的标签；自定义规则按行填写 关键字=标签1,标签2。"
                   aria-label="AI 打标、建议标签和收敛仅使用固定标签池内的标签。"
                 >
                   ?
@@ -240,39 +210,11 @@
           </div>
 
           <div class="opt-card opt-card-compact opt-card-tag-tag">
-            <div class="opt-card-head">
-              <span class="opt-card-icon"
-                ><svg
-                  class="ico"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <use href="icons/sprite.svg#i-tag" /></svg
-              ></span>
-              <div>
-                <div class="opt-card-title">
-                  固定标签池（最多 50 个）
-                  <button
-                    class="help-dot"
-                    type="button"
-                    data-tip="每行一个标签。更新标签池后，历史书签需执行收敛标签或重新打标才会生效。"
-                    aria-label="每行一个标签。更新标签池后，历史书签需执行收敛标签或重新打标才会生效。"
-                  >
-                    ?
-                  </button>
-                </div>
-              </div>
-            </div>
             <div class="form-row">
-              <label>标签池（每行一个）</label>
+              <label>固定标签池（每行一个，最多 50 个）</label>
               <textarea
                 id="setFixedTags"
-                rows="10"
+                rows="6"
                 spellcheck="false"
                 placeholder="AI&#10;代码&#10;前端&#10;后端&#10;设计&#10;论坛&#10;工具"
               ></textarea>
@@ -283,66 +225,43 @@
                 id="aiInitFixedTags"
                 class="btn ghost"
                 type="button"
-                data-tip="读取当前所有书签的站点分布，让 AI 归纳一套分类标签。只发送域名与标题样本，登录 / 金融等高敏书签不会发送。"
+                data-tip="读取当前书签站点分布，让 AI 归纳一套分类标签（高敏站点不会外发）"
                 aria-label="用 AI 根据当前书签初始化标签池"
               >
                 AI 初始化
               </button>
             </div>
-          </div>
 
-          <div class="opt-card opt-card-compact opt-card-tag-tag">
-            <div class="opt-card-head">
-              <span class="opt-card-icon"
-                ><svg
-                  class="ico"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <use href="icons/sprite.svg#i-gear" /></svg
-              ></span>
-              <div>
-                <div class="opt-card-title">
-                  自定义规则
-                  <button
-                    class="help-dot"
-                    type="button"
-                    data-tip="每行填写 关键字=标签1,标签2。标签必须先存在于固定标签池；域名规则只匹配主机名，首个标签也会作为概览分类名；标题/路径规则不会读取查询参数或页面锚点。"
-                    aria-label="每行填写关键字等于标签列表。标签必须先存在于固定标签池。"
-                  >
-                    ?
-                  </button>
+            <details id="optRulesFold" class="opt-fold">
+              <summary class="opt-fold-summary">
+                <span>自定义打标规则（域名与关键词，按需展开）</span>
+              </summary>
+              <div class="opt-fold-body">
+                <div class="opt-grid">
+                  <div class="form-row">
+                    <label>域名关键字 → 标签（首个标签为概览分类）</label>
+                    <textarea
+                      id="setDomainTagRules"
+                      rows="5"
+                      spellcheck="false"
+                      placeholder="github=代码&#10;corp=工作,代码&#10;# 只匹配 hostname"
+                    ></textarea>
+                  </div>
+                  <div class="form-row">
+                    <label>标题 / 路径关键字 → 标签</label>
+                    <textarea
+                      id="setKeywordTagRules"
+                      rows="5"
+                      spellcheck="false"
+                      placeholder="教程=学习,教程&#10;release=资讯&#10;# 不匹配 query 或 fragment"
+                    ></textarea>
+                  </div>
+                </div>
+                <div class="opt-foot">
+                  <span id="tagRulesMsg" class="settings-msg" role="alert"></span>
                 </div>
               </div>
-            </div>
-            <div class="opt-grid">
-              <div class="form-row form-row-wide">
-                <label>域名关键字 → 标签（首个标签为概览分类）</label>
-                <textarea
-                  id="setDomainTagRules"
-                  rows="7"
-                  spellcheck="false"
-                  placeholder="github=代码&#10;corp=工作,代码&#10;# 只匹配 hostname"
-                ></textarea>
-              </div>
-              <div class="form-row form-row-wide">
-                <label>标题 / URL 路径关键字 → 标签</label>
-                <textarea
-                  id="setKeywordTagRules"
-                  rows="7"
-                  spellcheck="false"
-                  placeholder="教程=学习,教程&#10;release=资讯&#10;# 不匹配 query 或 fragment"
-                ></textarea>
-              </div>
-            </div>
-            <div class="opt-foot">
-              <span id="tagRulesMsg" class="settings-msg" role="alert"></span>
-            </div>
+            </details>
           </div>
         </section>
 
@@ -368,8 +287,8 @@
                 <button
                   class="help-dot"
                   type="button"
-                  data-tip="可设置浏览器收藏后的后台默认打标，以及跨设备标签同步。"
-                  aria-label="可设置浏览器收藏后的后台默认打标，以及跨设备标签同步。"
+                  data-tip="管理浏览器地址栏收藏后的后台自动打标，以及通过 Chrome 原生书签承载的跨设备标签同步。"
+                  aria-label="管理收藏后台打标与跨设备标签同步。"
                 >
                   ?
                 </button>
@@ -379,117 +298,74 @@
           </div>
 
           <div class="opt-card opt-card-compact opt-card-tag-browser">
-            <div class="opt-card-head">
-              <span class="opt-card-icon"
-                ><svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <polygon
-                    points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21 12 17.77 5.82 21 7 14.14 2 9.27 8.91 8.26 12 2"
-                  /></svg
-              ></span>
-              <div>
-                <div class="opt-card-title">
-                  接管浏览器收藏按钮
-                  <button
-                    class="help-dot"
-                    type="button"
-                    data-tip="地址栏收藏后先按本地域名与关键词规则打标。可另行允许 AI 仅补充规则未知项；登录、凭据参数、金融服务和原生批量导入不会发送给 AI。"
-                    aria-label="地址栏收藏后先按本地域名与关键词规则打标。可另行允许 AI 仅补充规则未知项；登录、凭据参数、金融服务和原生批量导入不会发送给 AI。"
-                  >
-                    ?
-                  </button>
-                </div>
+            <div class="opt-subblock">
+              <div class="opt-subblock-title">收藏按钮接管</div>
+              <div class="form-row">
+                <label class="switch-row">
+                  <input type="checkbox" id="setStarHook" />
+                  <span>地址栏收藏时自动按本地规则打标</span>
+                </label>
+              </div>
+              <div class="form-row">
+                <label class="switch-row">
+                  <input type="checkbox" id="setAutoAiTag" />
+                  <span>本地规则无法确定时，允许后台静默调用 AI 补充标签</span>
+                </label>
               </div>
             </div>
-            <div class="form-row">
-              <label class="switch-row">
-                <input type="checkbox" id="setStarHook" />
-                <span>启用收藏按钮后台规则打标</span>
-              </label>
-            </div>
-            <div class="form-row">
-              <label class="switch-row">
-                <input type="checkbox" id="setAutoAiTag" />
-                <span>规则无法确定时，允许后台静默使用 AI 补充标签</span>
-              </label>
-            </div>
-          </div>
 
-          <div class="opt-card opt-card-compact opt-card-tag-browser">
-            <div class="opt-card-head">
-              <span class="opt-card-icon"
-                ><svg
-                  class="ico"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
+            <div class="opt-subblock">
+              <div class="opt-subblock-title">
+                标签原生同步（跨设备）
+                <button
+                  class="help-dot"
+                  type="button"
+                  data-tip="标签、隐藏状态、固定标签池与规则保存在受保护的“书签管家同步数据”目录并随 Chrome 书签同步；不含 API Key 与回收站。"
+                  aria-label="标签原生同步说明。"
                 >
-                  <use href="icons/sprite.svg#i-repeat" /></svg
-              ></span>
-              <div>
-                <div class="opt-card-title">
-                  标签原生同步（跨设备）
-                  <button
-                    class="help-dot"
-                    type="button"
-                    data-tip="标签、固定标签池和自定义规则保存在受保护的“书签管家同步数据”目录，并随 Chrome 书签同步。插件不会显示该目录；不要在 Chrome 书签管理器中修改或删除它。"
-                  >
-                    ?
-                  </button>
+                  ?
+                </button>
+              </div>
+              <div class="form-row">
+                <label class="switch-row">
+                  <input type="checkbox" id="setTagSync" />
+                  <span>启用标签原生同步（含隐藏书签状态）</span>
+                </label>
+              </div>
+              <div class="opt-foot">
+                <span id="tagSyncMsg" class="settings-msg" role="alert"></span>
+                <span id="tagSyncSummary" class="settings-msg"></span>
+              </div>
+              <div id="tagSyncProgress" class="tag-sync-progress" hidden aria-live="polite">
+                <div
+                  class="tag-sync-progress-track"
+                  role="progressbar"
+                  aria-label="标签同步初始化进度"
+                  aria-valuemin="0"
+                  aria-valuemax="5"
+                  aria-valuenow="0"
+                >
+                  <span id="tagSyncProgressBar" class="tag-sync-progress-bar"></span>
                 </div>
+                <span id="tagSyncProgressText" class="tag-sync-progress-text"></span>
               </div>
-            </div>
-            <div class="form-row">
-              <label class="switch-row">
-                <input type="checkbox" id="setTagSync" />
-                <span>启用标签原生同步</span>
-              </label>
-              <span class="field-hint"
-                >隐藏书签的状态也走这条同步链路：开启后随记录在设备间同步，未开启时只在本机生效。</span
-              >
-            </div>
-            <div
-              class="form-row"
-              id="forceSyncRow"
-              style="margin-top: 10px; display: flex; align-items: center; gap: 10px"
-            >
-              <button
-                type="button"
-                id="btnForcePushSync"
-                class="btn small ghost"
-                data-tip="将本机的完整标签、隐藏状态和规则强制重新写入 Chrome 同步目录"
-              >
-                从本机重新推送全量数据到 Chrome 同步
-              </button>
-              <span class="field-hint">手机误删同步目录或各端标签不一致时使用</span>
-            </div>
-            <div class="opt-foot">
-              <span id="tagSyncMsg" class="settings-msg" role="alert"></span>
-              <span id="tagSyncSummary" class="settings-msg"></span>
-            </div>
-            <div id="tagSyncProgress" class="tag-sync-progress" hidden aria-live="polite">
-              <div
-                class="tag-sync-progress-track"
-                role="progressbar"
-                aria-label="标签同步初始化进度"
-                aria-valuemin="0"
-                aria-valuemax="5"
-                aria-valuenow="0"
-              >
-                <span id="tagSyncProgressBar" class="tag-sync-progress-bar"></span>
-              </div>
-              <span id="tagSyncProgressText" class="tag-sync-progress-text"></span>
+
+              <details id="forceSyncRow" class="opt-fold opt-fold-inline">
+                <summary class="opt-fold-summary">
+                  <span>同步排障（手动重新推送全量数据）</span>
+                </summary>
+                <div class="opt-fold-body opt-fold-row">
+                  <button
+                    type="button"
+                    id="btnForcePushSync"
+                    class="btn small ghost"
+                    data-tip="将本机的完整标签、隐藏状态和规则强制重新写入 Chrome 同步目录"
+                  >
+                    从本机重新推送全量数据到 Chrome 同步
+                  </button>
+                  <span class="field-hint">仅在同步目录被误删或各端不一致时使用</span>
+                </div>
+              </details>
             </div>
           </div>
         </section>
@@ -521,8 +397,8 @@
                 <button
                   class="help-dot"
                   type="button"
-                  data-tip="布局宽度与配色仅作用于新标签页，不改变侧边栏；均为本地设置，不上传不同步。"
-                  aria-label="布局宽度与配色仅作用于新标签页。"
+                  data-tip="仅作用于新标签页，均为本地设置，不同步。"
+                  aria-label="仅作用于新标签页。"
                 >
                   ?
                 </button>
@@ -532,52 +408,9 @@
           </div>
 
           <div class="opt-card opt-card-compact opt-card-tag-ui">
-            <div class="opt-card-head">
-              <span class="opt-card-icon"
-                ><svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
-                  <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
-                  <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
-                  <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
-                  <path
-                    d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"
-                  /></svg
-              ></span>
-              <div>
-                <div class="opt-card-title">
-                  布局宽度与配色
-                  <button
-                    class="help-dot"
-                    type="button"
-                    data-tip="宽度影响卡片列数：屏幕越宽列数越多。2K 屏可选手「超宽」或「自动铺满」。选择自定义背景色时，文字与面板会按背景亮度自动匹配明暗，保证可读。"
-                    aria-label="宽度影响卡片列数。"
-                  >
-                    ?
-                  </button>
-                </div>
-              </div>
-            </div>
             <div class="opt-grid">
               <div class="form-row">
-                <label
-                  >新标签页模式
-                  <button
-                    class="help-dot"
-                    type="button"
-                    data-tip="选择新标签页的显示方式：可使用完整书签工作台、极简居中搜索页面，或关闭接管并自动跳转至指定网址。"
-                    aria-label="选择新标签页的显示方式。"
-                  >
-                    ?
-                  </button></label
-                >
+                <label>新标签页模式</label>
                 <select id="setNtMode">
                   <option value="full">完整工作台（卡片与列表）</option>
                   <option value="minimal">极简居中搜索（隐藏书签列表）</option>
@@ -597,11 +430,11 @@
               <div class="form-row">
                 <label>内容区宽度</label>
                 <select id="setNtWidth">
-                  <option value="1080">紧凑 · 默认（1080px / 约 3-4 列）</option>
-                  <option value="1440">标准（1440px / 约 4-5 列）</option>
-                  <option value="1720">宽屏（1720px / 约 5-6 列）</option>
-                  <option value="2560">超宽 · 2K（2560px / 约 7-8 列）</option>
-                  <option value="auto">自动铺满（列数完全跟随屏幕）</option>
+                  <option value="1080">紧凑 · 默认（1080px）</option>
+                  <option value="1440">标准（1440px）</option>
+                  <option value="1720">宽屏（1720px）</option>
+                  <option value="2560">超宽 · 2K（2560px）</option>
+                  <option value="auto">自动铺满</option>
                 </select>
               </div>
               <div class="form-row">
@@ -614,17 +447,7 @@
                 </select>
               </div>
               <div class="form-row form-row-wide" id="ntBgRow" hidden>
-                <label
-                  >背景颜色
-                  <button
-                    class="help-dot"
-                    type="button"
-                    data-tip="点击色块取色，或直接输入十六进制色值（#rrggbb）。"
-                    aria-label="点击色块取色。"
-                  >
-                    ?
-                  </button></label
-                >
+                <label>背景颜色</label>
                 <div class="nt-bg-picker">
                   <input type="color" id="setNtBg" value="#0f1117" />
                   <input
@@ -643,11 +466,8 @@
               <div class="form-row form-row-wide">
                 <label class="switch-row">
                   <input type="checkbox" id="setNtRails" checked />
-                  <span>宽屏显示两侧边栏</span>
+                  <span>宽屏显示两侧边栏（目录树、尘封拾遗与健康概览）</span>
                 </label>
-                <span class="field-hint"
-                  >仅在两侧留白充足时自动显示（左：目录树与快捷键，右：尘封拾遗、收藏足迹与健康概览）；极简模式下自动隐藏。</span
-                >
               </div>
             </div>
             <div class="opt-foot">
@@ -656,17 +476,236 @@
           </div>
         </section>
 
-        <!-- ===== 分组 5：危险操作（P2-3-3：备份恢复与不可逆操作集中收敛）===== -->
+        <!-- ===== 分组 5：在线更新（内置 3 步引导，方便直接使用） ===== -->
+        <section class="opt-section" id="opt-update">
+          <div class="opt-section-head">
+            <div class="opt-section-icon opt-section-icon-browser">
+              <svg
+                class="ico"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <use href="icons/sprite.svg#i-refresh" />
+              </svg>
+            </div>
+            <div class="opt-section-text">
+              <h2>
+                在线更新
+                <button
+                  class="help-dot"
+                  type="button"
+                  data-tip="通过多源竞速检测新版本；安装一次原生更新助手即可校验 SHA-256 并一键原地热更新，全程保留书签、标签、隐藏与回收站数据。"
+                  aria-label="多源竞速检测新版本并支持一键原地热更新。"
+                >
+                  ?
+                </button>
+              </h2>
+            </div>
+            <span class="section-status" data-status-for="update"></span>
+          </div>
+
+          <div class="opt-card opt-card-compact">
+            <div class="update-summary-bar">
+              <div class="update-summary-info">
+                <span class="update-summary-ver"
+                  >当前版本 <strong id="updCurrentVersion">-</strong></span
+                >
+                <span class="update-summary-sep" aria-hidden="true">·</span>
+                <span class="update-summary-host"
+                  >原生更新助手 <span id="updHostBadge" class="update-badge">检测中…</span></span
+                >
+              </div>
+              <div class="update-summary-actions">
+                <button id="updCheckNow" type="button" class="btn primary small">
+                  立即检查更新
+                </button>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <label class="switch-row">
+                <input type="checkbox" id="setAutoUpdate" checked />
+                <span>后台自动检查更新（每 6 小时静默探测，有新版时图标显示 NEW）</span>
+              </label>
+            </div>
+
+            <div id="updReleaseBox" class="update-release-box" hidden>
+              <div class="update-release-head">
+                <strong id="updLatestTitle">发现新版本</strong>
+                <span id="updPublishedAt" class="field-hint"></span>
+              </div>
+              <pre id="updChangelog" class="update-changelog"></pre>
+              <div class="update-release-actions">
+                <button id="updRunAuto" type="button" class="btn primary">一键热更新</button>
+                <button id="updDownloadZip" type="button" class="btn ghost">下载离线 ZIP</button>
+                <button id="updOpenExtensions" type="button" class="btn ghost">
+                  打开扩展管理页
+                </button>
+              </div>
+              <span class="field-hint"
+                >原地热更新或离线 ZIP
+                覆盖原目录均会完整保留书签、标签、隐藏状态与回收站，请勿移除旧扩展或更换目录。</span
+              >
+            </div>
+
+            <div id="updTaskProgress" class="tag-sync-progress" hidden aria-live="polite">
+              <div
+                class="tag-sync-progress-track"
+                role="progressbar"
+                aria-label="扩展在线更新进度"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow="0"
+              >
+                <span id="updProgressBar" class="tag-sync-progress-bar"></span>
+              </div>
+              <span id="updProgressText" class="tag-sync-progress-text"></span>
+            </div>
+
+            <!-- 内置使用向导：未激活助手时自动展开，已激活后自动折叠 -->
+            <details id="updHelperGuide" class="opt-fold" open>
+              <summary class="opt-fold-summary">
+                <span>如何开启「一键热更新」？（3 步一次性配置）</span>
+              </summary>
+              <div class="opt-fold-body update-wizard">
+                <div class="update-platform-tabs" role="tablist" aria-label="选择操作系统">
+                  <button
+                    type="button"
+                    class="update-plat-btn active"
+                    data-plat="win"
+                    role="tab"
+                    aria-selected="true"
+                  >
+                    Windows
+                  </button>
+                  <button
+                    type="button"
+                    class="update-plat-btn"
+                    data-plat="mac"
+                    role="tab"
+                    aria-selected="false"
+                  >
+                    macOS
+                  </button>
+                  <button
+                    type="button"
+                    class="update-plat-btn"
+                    data-plat="linux"
+                    role="tab"
+                    aria-selected="false"
+                  >
+                    Linux
+                  </button>
+                </div>
+
+                <ol class="update-steps">
+                  <li>
+                    <strong>安装并注册原生助手（仅需一次）</strong>
+                    <div id="updStepWin" class="update-step-panel">
+                      <p class="field-hint">
+                        下载免管理员权限安装器并双击运行，会自动将本机 Chrome / Edge
+                        里的书签管家目录注册到更新通道。
+                      </p>
+                      <div class="update-release-actions">
+                        <button id="updDownloadWinHelper" type="button" class="btn primary small">
+                          下载 Windows 安装器 (.exe)
+                        </button>
+                      </div>
+                    </div>
+                    <div id="updStepUnix" class="update-step-panel" hidden>
+                      <p class="field-hint">
+                        前往 Release
+                        页下载对应架构压缩包并解压到固定目录，在终端运行下方注册命令（已自动填入当前扩展
+                        ID）：
+                      </p>
+                      <div class="update-cmd-row">
+                        <code id="updUnixCmd" class="update-code"
+                          >chmod +x ./bookmark-manager-updater &amp;&amp; ./bookmark-manager-updater
+                          --register</code
+                        >
+                        <button id="updCopyUnixCmd" type="button" class="btn ghost small">
+                          复制命令
+                        </button>
+                      </div>
+                      <div class="update-release-actions">
+                        <button id="updOpenReleasePage" type="button" class="btn ghost small">
+                          前往 Release 页下载助手
+                        </button>
+                      </div>
+                    </div>
+                  </li>
+                  <li>
+                    <strong>验证连通状态</strong>
+                    <div class="update-step-inline">
+                      <span class="field-hint"
+                        >安装完成后点击探测，上方状态变为绿色「已激活」即可。</span
+                      >
+                      <button
+                        id="updPingHost"
+                        type="button"
+                        class="btn ghost small"
+                        data-tip="重新探测本地原生更新助手连通状态"
+                      >
+                        重新探测
+                      </button>
+                    </div>
+                  </li>
+                  <li>
+                    <strong>后续一键无感更新</strong>
+                    <p class="field-hint">
+                      有新版时点击「一键热更新」，后台将自动校验
+                      SHA-256、原地替换扩展代码并热重载；不想装助手也可随时点「下载离线
+                      ZIP」覆盖原目录后手动重载。
+                    </p>
+                  </li>
+                </ol>
+              </div>
+            </details>
+
+            <details class="opt-fold opt-fold-inline">
+              <summary class="opt-fold-summary">
+                <span>排障与扩展 ID（自动扫描未命中时使用）</span>
+              </summary>
+              <div class="opt-fold-body">
+                <div class="update-id-row">
+                  <span class="update-meta-label">当前扩展 ID：</span>
+                  <code id="updExtensionId" class="update-code">-</code>
+                  <button
+                    id="updCopyId"
+                    type="button"
+                    class="btn ghost small"
+                    data-tip="复制当前扩展 ID，可用于 --register --extension-id 手动绑定"
+                  >
+                    复制 ID
+                  </button>
+                </div>
+                <span class="field-hint"
+                  >数据安全说明：所有原地热更新与覆盖重载都不会改动浏览器书签、标签、隐藏记录与回收站。</span
+                >
+              </div>
+            </details>
+
+            <div class="opt-foot">
+              <span id="updStatusMsg" class="settings-msg" role="alert"></span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===== 分组 6：备份与危险操作（紧凑收纳） ===== -->
         <section class="opt-section danger-zone" id="opt-danger">
           <div class="opt-section-head">
             <div class="opt-section-text">
               <h2>
-                危险操作
+                备份与清理
                 <button
                   class="help-dot"
                   type="button"
-                  data-tip="备份恢复、清空回收站和删除 AI 配置都可能造成不可逆的数据变化，请先确认操作范围。"
-                  aria-label="备份恢复、清空回收站和删除 AI 配置都可能造成不可逆的数据变化。"
+                  data-tip="导入恢复、清空回收站和删除 AI 配置会改变本地数据，执行前请先确认范围。"
+                  aria-label="导入恢复、清空回收站和删除 AI 配置会改变本地数据。"
                 >
                   ?
                 </button>
@@ -676,128 +715,84 @@
           </div>
 
           <div class="opt-card opt-card-compact danger-data-card">
-            <div class="opt-card-head">
-              <span class="opt-card-icon"
-                ><svg
-                  class="ico"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <use href="icons/sprite.svg#i-download" /></svg
-              ></span>
-              <div>
-                <div class="opt-card-title">标准 HTML 书签（跨浏览器通用）</div>
-                <p class="opt-card-desc">
-                  导出为工业标准的 HTML 书签文件（携带 TAGS 标签），可直接在
-                  Chrome、Edge、Firefox、Safari、Brave
-                  等任意浏览器中「导入书签」无缝恢复；亦可直接将外部 HTML 书签文件导入并还原标签。
-                </p>
+            <div class="opt-action-list">
+              <div class="opt-action-row">
+                <div class="opt-action-copy">
+                  <div class="opt-action-title">标准 HTML 书签（跨浏览器通用）</div>
+                  <div class="field-hint">携带标签导出为标准 HTML，可在主流浏览器间互通导入。</div>
+                  <span id="htmlBackupMsg" class="settings-msg" role="alert"></span>
+                </div>
+                <div class="opt-action-btns">
+                  <button id="htmlExport" type="button" class="btn ghost small">导出 HTML</button>
+                  <button id="htmlImport" type="button" class="btn danger small">导入 HTML</button>
+                </div>
               </div>
-            </div>
-            <div class="opt-foot danger-actions">
-              <span id="htmlBackupMsg" class="settings-msg" role="alert"></span>
-              <button id="htmlExport" type="button" class="btn ghost">导出 HTML 书签</button>
-              <button id="htmlImport" type="button" class="btn danger">导入 HTML 书签</button>
-            </div>
-          </div>
 
-          <div class="opt-card opt-card-compact danger-data-card">
-            <div class="opt-card-head">
-              <span class="opt-card-icon"
-                ><svg
-                  class="ico"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <use href="icons/sprite.svg#i-download" /></svg
-              ></span>
-              <div>
-                <div class="opt-card-title">完整扩展备份 (JSON V4)</div>
-                <p class="opt-card-desc">
-                  导出全部书签为 V4 JSON
-                  文件；恢复时默认合并相同网址的书签与标签，也可以选择保留副本。恢复会写入书签和扩展标签数据，请先确认备份文件来源。
-                </p>
+              <div class="opt-action-row">
+                <div class="opt-action-copy">
+                  <div class="opt-action-title">完整扩展备份 (JSON V4)</div>
+                  <div class="field-hint">
+                    含书签、标签、隐藏、规则与回收站（不含 API Key），换机或大版本升级前建议导出。
+                  </div>
+                  <span id="backupMsg" class="settings-msg" role="alert"></span>
+                </div>
+                <div class="opt-action-btns">
+                  <button id="backupExport" type="button" class="btn ghost small">导出备份</button>
+                  <button id="backupImport" type="button" class="btn danger small">恢复备份</button>
+                </div>
               </div>
-            </div>
-            <div class="opt-foot danger-actions">
-              <span id="backupMsg" class="settings-msg" role="alert"></span>
-              <button id="backupExport" type="button" class="btn ghost">导出 JSON 备份</button>
-              <button id="backupImport" type="button" class="btn danger">恢复 JSON 备份</button>
-            </div>
-          </div>
 
-          <div class="opt-card opt-card-compact danger-data-card">
-            <div class="opt-card-head">
-              <span class="opt-card-icon"
-                ><svg
-                  class="ico"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <use href="icons/sprite.svg#i-trash" /></svg
-              ></span>
-              <div>
-                <div class="opt-card-title">清空回收站</div>
-                <p class="opt-card-desc">
-                  永久删除当前回收站中的所有记录，待恢复书签将无法找回。侧边栏仍可查看和恢复单条记录。
-                </p>
+              <div class="opt-action-row">
+                <div class="opt-action-copy">
+                  <div class="opt-action-title">目录重组方案（纯移动，保留标签与隐藏）</div>
+                  <div class="field-hint">
+                    导入 <code>bm-folder-reorg-v1</code> JSON 调整文件夹层级，支持一键撤销。
+                  </div>
+                  <span id="reorgMsg" class="settings-msg" role="alert"></span>
+                </div>
+                <div class="opt-action-btns">
+                  <button id="reorgRollback" type="button" class="btn ghost small" hidden>
+                    撤销上次
+                  </button>
+                  <button id="reorgImport" type="button" class="btn primary small">导入方案</button>
+                </div>
               </div>
-            </div>
-            <div class="opt-foot danger-actions">
-              <span id="trashMsg" class="settings-msg" role="alert"></span>
-              <button id="trashClear" type="button" class="btn danger">清空回收站</button>
             </div>
           </div>
 
           <div class="opt-card opt-card-compact">
-            <div class="opt-card-head">
-              <span class="opt-card-icon"
-                ><svg
-                  class="ico"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <use href="icons/sprite.svg#i-alert" /></svg
-              ></span>
-              <div>
-                <div class="opt-card-title">删除当前选中的 AI 配置</div>
-                <p class="opt-card-desc">
-                  删除后该配置的接口地址、API Key
-                  与模型名一并移除且无法恢复（其余配置不受影响）。删除前请先在「AI
-                  分类」分组中确认当前选中的配置；标签原生同步只是停止读写、已有数据保留，不属于危险操作。
-                </p>
+            <div class="opt-action-list">
+              <div class="opt-action-row">
+                <div class="opt-action-copy">
+                  <div class="opt-action-title">清空回收站</div>
+                  <div class="field-hint">永久清除回收站内全部待恢复书签记录，无法找回。</div>
+                  <span id="trashMsg" class="settings-msg" role="alert"></span>
+                </div>
+                <div class="opt-action-btns">
+                  <button id="trashClear" type="button" class="btn danger small">清空回收站</button>
+                </div>
               </div>
-            </div>
-            <div class="opt-foot">
-              <span id="dangerMsg" class="settings-msg" role="alert"></span>
-              <button
-                id="profileDelete"
-                type="button"
-                class="btn ghost danger-text"
-                data-danger="1"
-              >
-                删除 AI 配置
-              </button>
+
+              <div class="opt-action-row">
+                <div class="opt-action-copy">
+                  <div class="opt-action-title">删除当前选中的 AI 配置</div>
+                  <div class="field-hint">
+                    仅删除上方「AI 分类」中当前选中的配置（接口、API Key
+                    与模型），不影响书签与标签。
+                  </div>
+                  <span id="dangerMsg" class="settings-msg" role="alert"></span>
+                </div>
+                <div class="opt-action-btns">
+                  <button
+                    id="profileDelete"
+                    type="button"
+                    class="btn ghost danger-text small"
+                    data-danger="1"
+                  >
+                    删除 AI 配置
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -829,6 +824,7 @@
     <script defer src="js/rules-data.js"></script>
     <script defer src="js/lib.js"></script>
     <script defer src="js/ui.js"></script>
+    <script defer src="js/updater.js"></script>
     <script defer src="js/options.js"></script>
   </body>
 </html>
