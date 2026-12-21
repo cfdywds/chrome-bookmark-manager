@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="84" viewBox="0 0 420 84" role="img" aria-label="书签管家 Bookmark Manager">
+  <defs>
+    <linearGradient id="bm-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#0ea5e9"/>
+    </linearGradient>
+    <filter id="bm-shadow" x="-12%" y="-10%" width="124%" height="128%">
+      <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#2563eb" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+  <!-- 蓝色极光圆角徽章 -->
+  <g filter="url(#bm-shadow)" transform="translate(14, 12)">
+    <rect x="0" y="0" width="60" height="60" rx="14" fill="url(#bm-grad)"/>
+    <!-- 白色书签缎带 -->
+    <path d="M18.5 14.5 C18.5 12.6 20 11 22 11 H38 C40 11 41.5 12.6 41.5 14.5 V48.5 L30 39.2 L18.5 48.5 Z" fill="#ffffff"/>
+  </g>
+  <!-- 品牌文字 -->
+  <text x="90" y="42" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="30" font-weight="700" letter-spacing="1" fill="#101828">书签管家</text>
+  <text x="91" y="64" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="500" letter-spacing="2.4" fill="#667085">BOOKMARK MANAGER</text>
+  <!-- 极光装饰点 -->
+  <circle cx="232" cy="30" r="3.5" fill="url(#bm-grad)"/>
+  <text x="244" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#2563eb">MV3 · ZERO-BUILD</text>
+</svg>

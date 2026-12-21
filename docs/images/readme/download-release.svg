@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="212" height="56" viewBox="0 0 212 56" role="img" aria-label="下载 Release ZIP：零构建即装即用">
+  <rect x=".5" y=".5" width="211" height="55" rx="12" fill="#ffffff" stroke="#d1d9e0"/>
+  <!-- ZIP 源码包标志 -->
+  <g transform="translate(19, 15)" fill="none" stroke="#1f2328" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v15a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 20.5z"/>
+    <path d="M12 3v12m-2-9h4m-4 3h4m-4 3h4"/>
+    <rect x="9.5" y="15" width="5" height="3.5" rx="1"/>
+  </g>
+  <text x="56" y="25" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#1f2328">Release ZIP</text>
+  <text x="56" y="42" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="11" fill="#59636e">零构建 · 完整离线包</text>
+  <path d="M188 21v13m-5-5 5 5 5-5" fill="none" stroke="#59636e" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -45,14 +45,18 @@
 - 若回收站容量不足，恢复会失败，不会静默删除现有回收站记录。
 - 备份与标签原生同步均不包含 API Key、LLM 配置、端点、模型或可选主机权限；标签原生同步不包含回收站。
 
-## GitHub Release 自动发布
+## GitHub Release 自动发布与在线更新元数据
 
 推送格式正确的 `vX.Y.Z` annotated tag 后，`.github/workflows/release.yml` 会自动执行以下操作：
 
 1. 校验 tag 与 `manifest.json`、`package.json`、`package-lock.json` 的版本完全一致。
-2. 安装依赖并运行单测和 Lint。
-3. 只打包扩展运行所需的 `css/`、`icons/`、`js/`、`manifest.json` 和三个 HTML 页面，生成 `bookmark-manager-X.Y.Z.zip`。
-4. 创建对应的 GitHub Release，并上传 ZIP 作为附件；重跑工作流时会覆盖同名附件。
+2. 安装依赖并运行 JS 单测、ESLint、Prettier 检查，以及 `native-updater/` 的 `go vet` / `go test`。
+3. 打包扩展运行所需的 `css/`、`icons/`、`js/`、`manifest.json` 和三个 HTML 页面，生成 `bookmark-manager-X.Y.Z.zip`。
+4. 交叉编译零依赖 Go 原生更新助手（Windows x64 二进制与 Inno Setup 免管理员安装器 `.exe`、macOS arm64/amd64、Linux amd64）。
+5. 运行 `scripts/generate-version-manifest.js` 计算全部产物的 SHA-256，生成 `SHA256SUMS.txt` 与 `version.json`。
+6. 创建/更新 GitHub Release 上传全部产物，并将 `version.json` 与 `SHA256SUMS.txt` 推送到独立 `gh-pages` 分支（不污染 `main` 分支），供扩展端多源并发竞速探测使用。
+
+> 若需启用 `https://<owner>.github.io/<repo>/version.json` 加速通道，在仓库 Settings > Pages 中将 Source 设为 `Deploy from a branch` → `gh-pages`（即使未开启 Pages，jsDelivr 与 Raw 镜像通道仍可直接读取 `gh-pages` 分支）。
 
 发布前先更新 `CHANGELOG.md`，然后运行：
 

@@ -19,6 +19,7 @@ Only the latest release is supported with security fixes.
 - 同步数据以文件夹和分片标题写入 Chrome 书签的内部目录，并依赖同一 Google 账号的「书签」同步。数据不依赖扩展 ID；不同本地解压安装可以读取同一目录。
 - 内部目录 `书签管家同步数据（请勿修改）` 是协议保留名称。插件会忽略它，用户不应在书签管理器或移动端修改、移动或删除它；手动操作可能造成同步数据丢失或延迟。
 - 本地解压扩展不会随 Chrome 自动安装或更新。Chrome Web Store 发布可以提供扩展安装与更新分发，但不改变标签数据的同步边界。
+- 在线自动更新元数据通过独立 `gh-pages` 分支的 `version.json` 并发竞速获取，无需额外 `host_permissions`；`release notes` 仅以纯文本渲染。本地原生更新助手（`native-updater`）仅接受本仓库 Release 及其受控镜像前缀的 HTTPS 下载地址，强制执行 64 位 SHA-256 校验、Zip-Slip 路径穿越防护与 `manifest.json` 身份校验，且仅对运行白名单文件做备份与原子替换，失败自动回滚。
 
 ## Known Limitations
 
