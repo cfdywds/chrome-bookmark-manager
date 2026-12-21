@@ -9,8 +9,12 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build-extension:
+    name: Build & Verify Extension
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      archive: ${{ steps.package.outputs.archive }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,7 +29,9 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run lint
+      - run: npx prettier --check "js/**/*.js" "css/*.css" "*.html"
       - name: Verify release tag and versions
+        id: verify
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -66,23 +72,172 @@ jobs:
             throw new Error(`tag ${tag} 与版本文件不一致：${mismatches.join('，')}`);
           }
           NODE
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Package extension
         id: package
         run: |
           set -euo pipefail
           archive="bookmark-manager-${GITHUB_REF_NAME#v}.zip"
-          zip -r "$archive" css icons js manifest.json newtab.html options.html popup.html
-          unzip -t "$archive"
+          mkdir -p dist-extension
+          zip -r "dist-extension/$archive" css icons js manifest.json newtab.html options.html popup.html
+          unzip -t "dist-extension/$archive"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extension-artifact
+          path: dist-extension/
+          retention-days: 1
+
+  build-native-updater-unix:
+    name: Build Go Native Updater (macOS / Linux)
+    needs: [build-extension]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - name: Test & Cross-Compile Unix Binaries
+        env:
+          VERSION: ${{ needs.build-extension.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-updater-unix
+          cd native-updater
+          go vet ./...
+          go test -v ./...
+
+          for target in "darwin/arm64" "darwin/amd64" "linux/amd64"; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            staging="../dist-updater-unix/staging-${goos}-${goarch}"
+            mkdir -p "$staging"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build \
+              -trimpath -ldflags "-s -w -X main.HelperVersion=${VERSION}" \
+              -o "${staging}/bookmark-manager-updater" .
+            tar -czf "../dist-updater-unix/bookmark-manager-updater-${VERSION}-${goos}-${goarch}.tar.gz" \
+              -C "$staging" bookmark-manager-updater
+            rm -rf "$staging"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: updater-unix-artifact
+          path: dist-updater-unix/*.tar.gz
+          retention-days: 1
+
+  build-native-updater-windows:
+    name: Build Go Native Updater (Windows + Installer)
+    needs: [build-extension]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - name: Test, Build EXE & Inno Setup Installer
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.build-extension.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist-updater-win | Out-Null
+          Push-Location native-updater
+          try {
+            go vet ./...
+            go test -v ./...
+            $env:CGO_ENABLED = '0'
+            $env:GOOS = 'windows'
+            $env:GOARCH = 'amd64'
+            $exePath = "..\dist-updater-win\bookmark-manager-updater-$env:VERSION-windows-amd64.exe"
+            go build -trimpath -ldflags "-s -w -X main.HelperVersion=$env:VERSION" -o $exePath .
+          } finally {
+            Pop-Location
+          }
+
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc `
+            "/DAppVersion=$env:VERSION" `
+            "/DSourceExe=$PWD\dist-updater-win\bookmark-manager-updater-$env:VERSION-windows-amd64.exe" `
+            "/DOutputDir=$PWD\dist-updater-win" `
+            "/DOutputBaseFilename=BookmarkManager-Updater-Setup-$env:VERSION-windows-x64" `
+            native-updater\installer.iss
+          if (-not (Test-Path "dist-updater-win\BookmarkManager-Updater-Setup-$env:VERSION-windows-x64.exe")) {
+            throw "Windows 更新助手安装器生成失败"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: updater-win-artifact
+          path: dist-updater-win/*.exe
+          retention-days: 1
+
+  publish-release:
+    name: Publish GitHub Release & gh-pages Metadata
+    needs: [build-extension, build-native-updater-unix, build-native-updater-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/download-artifact@v4
+        with:
+          name: extension-artifact
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: updater-unix-artifact
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: updater-win-artifact
+          path: release-assets
+      - name: Generate SHA256SUMS.txt & version.json
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          node scripts/generate-version-manifest.js \
+            --tag "$TAG" \
+            --repo "$REPO" \
+            --artifacts-dir release-assets \
+            --output-dir pages-dist \
+            --changelog CHANGELOG.md
+          ls -lh release-assets pages-dist
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-          ARCHIVE: ${{ steps.package.outputs.archive }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ARCHIVE" --clobber
+            gh release upload "$TAG" release-assets/* --clobber
           else
-            gh release create "$TAG" "$ARCHIVE" --title "$TAG" --generate-notes
+            gh release create "$TAG" release-assets/* --title "$TAG" --generate-notes
           fi
+      - name: Publish version.json to independent gh-pages branch
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # 仅向独立 gh-pages 分支推送静态更新元数据，绝不反写污染 main 分支
+          work="$(mktemp -d)"
+          cp -r pages-dist/. "$work/"
+          touch "$work/.nojekyll"
+          cd "$work"
+          git init -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(pages): publish update metadata for ${TAG}"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+          git push --force origin gh-pages
