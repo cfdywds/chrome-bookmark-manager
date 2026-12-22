@@ -70,7 +70,7 @@ describe('新标签页搜索', () => {
     }
   });
 
-  it('仅在输入搜索词时纳入匹配的隐藏书签', () => {
+  it('隐私隐藏：默认列表与任何搜索条件下都不纳入隐藏书签', () => {
     const DATA = {
       items: [
         { id: 'visible-work', title: '公开工作资料', tags: ['工作'], dateAdded: 1 },
@@ -89,10 +89,16 @@ describe('新标签页搜索', () => {
 
     activeTag = '';
     search = '隐藏 工作';
-    expect(filtered().map(it => it.id)).toEqual(['hidden-work']);
+    expect(filtered().map(it => it.id)).toEqual([]);
+
+    search = '资料';
+    expect(filtered().map(it => it.id)).toEqual(['visible-work']);
 
     search = '#工作';
-    expect(filtered().map(it => it.id)).toEqual(['hidden-work', 'visible-work']);
+    expect(filtered().map(it => it.id)).toEqual(['visible-work']);
+
+    search = '#私人';
+    expect(filtered().map(it => it.id)).toEqual([]);
 
     search = '#';
     expect(filtered().map(it => it.id)).toEqual(['visible-work']);

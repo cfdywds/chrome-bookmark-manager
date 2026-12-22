@@ -167,7 +167,7 @@ describe('隐藏书签视图', () => {
     expect(getFunctionSource('render')).toContain("else if (tab === 'hidden') renderHidden();");
   });
 
-  it('在隐藏页搜索时只匹配隐藏书签', () => {
+  it('在非隐藏页搜索时排除隐藏书签，在隐藏页搜索时只匹配隐藏书签', () => {
     const panel = { innerHTML: '' };
     const content = () => panel;
     const ICON = name => `<${name}>`;
@@ -178,7 +178,7 @@ describe('隐藏书签视图', () => {
     const updateBulk = vi.fn();
     const FIRST_LIST_COUNT = 80;
     const SEARCH = 'docs';
-    const currentTab = 'hidden';
+    let currentTab = 'overview';
     const DATA = {
       items: [
         { id: 'visible', hidden: false, title: 'Visible docs', url: '', host: '' },
@@ -188,8 +188,18 @@ describe('隐藏书签视图', () => {
     const renderSearch = eval(`(${getFunctionSource('renderSearch')})`);
 
     renderSearch();
+    expect(renderItemRows).toHaveBeenLastCalledWith(
+      [DATA.items[0]],
+      'search-overview-docs',
+      FIRST_LIST_COUNT,
+      FIRST_LIST_COUNT,
+      { highlight: SEARCH, search: true }
+    );
+    expect(panel.innerHTML).toContain('搜索结果');
 
-    expect(renderItemRows).toHaveBeenCalledWith(
+    currentTab = 'hidden';
+    renderSearch();
+    expect(renderItemRows).toHaveBeenLastCalledWith(
       [DATA.items[1]],
       'search-hidden-docs',
       FIRST_LIST_COUNT,
@@ -197,7 +207,7 @@ describe('隐藏书签视图', () => {
       { highlight: SEARCH, search: true }
     );
     expect(panel.innerHTML).toContain('隐藏书签搜索');
-    expect(updateBulk).toHaveBeenCalledOnce();
+    expect(updateBulk).toHaveBeenCalledTimes(2);
   });
 
   it('标签页不再切换到混合隐藏视图，快捷入口跳转独立页面', () => {

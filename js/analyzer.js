@@ -478,6 +478,8 @@
         (count, child) => count + annotateVisibleCounts(child),
         0
       );
+      node.directVisibleBookmarks = directVisible;
+      node.directVisibleCount = directVisible + (node.childFolders || []).length;
       node.visibleCount = directVisible + childVisible;
       return node.visibleCount;
     };

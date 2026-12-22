@@ -1105,7 +1105,11 @@ function renderBreadcrumb(cur) {
       crumbHtml(chain[chain.length - 1], chain.length - 1, chain.length);
   }
   html += crumbs;
-  html += `<span class="crumb-stats"><b>${cur.childFolders.length}</b> 夹 · <b>${cur.bookmarkIds.length}</b> 签</span>`;
+  const visibleBookmarks = cur.bookmarkIds.filter(id => {
+    const item = getItemById(id);
+    return item && !item.hidden;
+  }).length;
+  html += `<span class="crumb-stats"><b>${cur.childFolders.length}</b> 夹 · <b>${visibleBookmarks}</b> 签</span>`;
   if (chain.length > 1)
     html += `<button class="crumb crumb-back" data-action="folder-up" data-tip="返回上层" aria-label="返回上层">⬑</button>`;
   html += '</div>';
@@ -1130,7 +1134,9 @@ function folderRow(f) {
   if (editingFolder && editingFolder.mode === 'rename' && editingFolder.id === f.id) {
     return folderRowEdit(f, 'rename');
   }
-  const empty = f.directCount === 0;
+  const displayCount =
+    typeof f.directVisibleCount === 'number' ? f.directVisibleCount : f.directCount;
+  const empty = displayCount === 0;
   const cls = `row folder-row clickable draggable${empty ? ' f-empty' : ''}`;
   // 把手与书签行统一：类名 .drag-handle、位置在行首（复选框区之后）
   return `<div class="${cls}" data-id="${f.id}" data-type="folder" id="row-${f.id}" tabindex="0" role="option" aria-selected="false" aria-label="文件夹 ${escapeHtml(f.title)}">
@@ -1138,7 +1144,7 @@ function folderRow(f) {
     <button class="drag-handle" type="button" draggable="true" data-action="drag-handle" data-id="${f.id}" data-type="folder" data-tip="拖动排序 / 移动" aria-label="拖动 ${escapeHtml(f.title)}">${ICON_SM('drag')}</button>
     ${FOLDER_ICON_SM}
     <span class="f-name">${escapeHtml(f.title)}</span>
-    <span class="f-count">${f.directCount} 项</span>
+    <span class="f-count">${displayCount} 项</span>
     <button class="f-menu" data-action="folder-menu" data-id="${f.id}" data-tip="文件夹操作" aria-label="操作 ${escapeHtml(f.title)}">⋮</button>
   </div>`;
 }
@@ -1148,9 +1154,14 @@ function folderRowEdit(f, mode) {
   const id = f ? f.id : editingFolder.tempId || 'new';
   const name = f ? f.title : '';
   const isNew = mode === 'new' && !f;
-  const empty = isNew || (f && f.directCount === 0);
+  const displayCount = f
+    ? typeof f.directVisibleCount === 'number'
+      ? f.directVisibleCount
+      : f.directCount
+    : 0;
+  const empty = isNew || (f && displayCount === 0);
   const cls = `row folder-row editing${empty ? ' f-empty' : ''}`;
-  const count = isNew ? '新建' : f ? f.directCount + ' 项' : '';
+  const count = isNew ? '新建' : f ? displayCount + ' 项' : '';
   // drag-slot：编辑态没有把手，用等宽占位让 f-icon / 输入框与其它行对齐
   return `<div class="${cls}" data-edit-mode="${mode}" data-edit-id="${id}">
     <label class="checkbox-slot"></label>
@@ -1215,7 +1226,7 @@ function renderFolders(container) {
   }
   let folders = sortFolders(cur.childFolders.slice(), FOLDER_SORT);
   let bookmarks = sortBookmarks(
-    cur.bookmarkIds.map(id => getItemById(id)).filter(Boolean),
+    cur.bookmarkIds.map(id => getItemById(id)).filter(it => it && !it.hidden),
     FOLDER_SORT
   );
   if (FOLDER_SEARCH) {
@@ -1950,12 +1961,13 @@ async function startHealthCheck() {
   if (healthRunning || !DATA || !DATA.items) return;
   const perm = await ensureHealthProbePermission();
   if (perm === null) return;
+  const probeItems = DATA.items.filter(it => !it.hidden);
   healthRunning = true;
-  healthProgress = { current: 0, total: DATA.items.length };
+  healthProgress = { current: 0, total: probeItems.length };
   renderCleanBody();
 
   try {
-    healthResults = await BM.checkBookmarksHealth(DATA.items, {
+    healthResults = await BM.checkBookmarksHealth(probeItems, {
       concurrency: 6,
       timeoutMs: 6000,
       onProgress: (current, total) => {
@@ -2325,7 +2337,10 @@ function syncSearchScopeVisibility() {
 function renderSearch() {
   const q = SEARCH;
   const hiddenScope = currentTab === 'hidden';
-  const sourceItems = hiddenScope ? DATA.items.filter(it => it.hidden) : DATA.items;
+  // 隐私隐藏：日常搜索彻底排除隐藏书签，仅在「隐藏」页内搜索时匹配隐藏书签。
+  const sourceItems = hiddenScope
+    ? DATA.items.filter(it => it.hidden)
+    : DATA.items.filter(it => !it.hidden);
   // 与标签页搜索口径一致：支持 #标签 前缀、空格多词 AND；范围 chips 决定匹配哪些字段。
   const trimmed = String(q || '').trim();
   let tagTerm = '';

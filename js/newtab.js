@@ -63,7 +63,7 @@
       const raw = localStorage.getItem(NT_SNAPSHOT_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      if (!parsed || parsed.v !== 1 || typeof parsed.cardsHtml !== 'string') return null;
+      if (!parsed || parsed.v !== 2 || typeof parsed.cardsHtml !== 'string') return null;
       return parsed;
     } catch (e) {
       return null;
@@ -111,7 +111,7 @@
           ? renderedCardsHtml
           : list.slice(0, initialCount).map(itemHtml).join('');
       const payload = {
-        v: 1,
+        v: 2,
         appearance: lastAppearanceRaw || {},
         viewMode,
         countText: countEl.textContent || '',
@@ -119,7 +119,13 @@
         cardsHtml,
         shownCount: initialCount,
         isVirt: list.length > VIRTUALIZE_AT,
-        fingerprint: buildSnapshotFingerprint(list, tagged, hiddenCount, viewMode, DATA.total)
+        fingerprint: buildSnapshotFingerprint(
+          list,
+          tagged,
+          hiddenCount,
+          viewMode,
+          Math.max(0, (DATA.items || []).length - hiddenCount)
+        )
       };
       try {
         localStorage.setItem(NT_SNAPSHOT_KEY, JSON.stringify(payload));
@@ -358,7 +364,8 @@
     const result = [];
     for (let i = 0; i < source.length; i++) {
       const it = source[i];
-      if (!hasSearchTerm && it.hidden) continue;
+      // 隐私隐藏：新标签页在任何视图与搜索条件下都不展示已隐藏书签
+      if (it.hidden) continue;
       if (activeTag && !(it.tags || []).includes(activeTag)) continue;
       if (folderIds && !folderIds.has(String(it.parentId))) continue;
       if (hasSearchTerm) {
@@ -411,17 +418,12 @@
       .sort((a, b) => b[1] - a[1]);
     const chip = (t, n, active) =>
       `<button class="nt-tag${active ? ' active' : ''}" data-tag="${esc(t)}" aria-pressed="${active ? 'true' : 'false'}">${t ? '#' + esc(t) : '全部'} <span class="cnt">${n}</span></button>`;
-    // 「全部」与其它标签 chip 同口径（排除隐藏）：DATA.items 带着隐藏项，
-    // 直接取长度会出现「全部 1545、列表 1542 条」的对不上
+    // 「全部」与其它标签 chip 同口径（排除隐藏），新标签页不暴露已隐藏计数入口
     const hiddenCount = (DATA.tagView && DATA.tagView.hiddenItemCount) || 0;
     const visibleTotal = Math.max(0, DATA.items.length - hiddenCount);
     $('#ntTags').innerHTML =
       chip('', visibleTotal, !activeTag) +
-      entries.map(([t, n]) => chip(t, n, activeTag === t)).join('') +
-      // 隐藏书签在日常视图里看不到，这里留一个可点入口，否则用户只能去猜管理面板
-      (hiddenCount
-        ? `<button class="nt-hidden-jump" type="button" data-tip="管理已隐藏的书签">已隐藏 ${hiddenCount}</button>`
-        : '');
+      entries.map(([t, n]) => chip(t, n, activeTag === t)).join('');
   }
 
   function cardHtml(it) {
@@ -578,13 +580,14 @@
     if (!DATA) return;
     const filtering = hasActiveFilters();
     const list = filtered(activeFolder);
-    const tagged =
-      DATA.tagView && typeof DATA.tagView.taggedItemCount === 'number'
-        ? DATA.tagView.taggedItemCount
-        : DATA.items.filter(i => (i.tags || []).length).length;
     const hiddenCount = (DATA.tagView && DATA.tagView.hiddenItemCount) || 0;
+    const visibleTotal = Math.max(0, (DATA.items || []).length - hiddenCount);
+    const tagged =
+      DATA.tagView && typeof DATA.tagView.visibleTaggedItemCount === 'number'
+        ? DATA.tagView.visibleTaggedItemCount
+        : (DATA.items || []).filter(i => !i.hidden && (i.tags || []).length).length;
     const currentFingerprint = !filtering
-      ? buildSnapshotFingerprint(list, tagged, hiddenCount, viewMode, DATA.total)
+      ? buildSnapshotFingerprint(list, tagged, hiddenCount, viewMode, visibleTotal)
       : '';
     const keepInstantSnapshot =
       snapshotActive && !filtering && currentFingerprint === snapshotFingerprint;
@@ -627,7 +630,7 @@
     if (filterClear) filterClear.classList.toggle('hidden', !scopedFiltering);
     const searchClear = $('#ntClear');
     if (searchClear) searchClear.classList.toggle('hidden', !search || scopedFiltering);
-    $('#ntCount').textContent = DATA.total + ' 个书签 · ' + tagged + ' 已打标';
+    $('#ntCount').textContent = visibleTotal + ' 个书签 · ' + tagged + ' 已打标';
     if (!list.length) {
       grid.innerHTML = '';
       shown = 0;
@@ -747,8 +750,10 @@
     const renderKey = folderSignature + ':' + activeFolder;
     if (renderKey !== folderRenderKey) {
       folderRenderKey = renderKey;
+      const hiddenCount = (DATA.tagView && DATA.tagView.hiddenItemCount) || 0;
+      const visibleTotal = Math.max(0, (DATA.items || []).length - hiddenCount);
       const folderChoices = [
-        { value: '', title: '全部文件夹', count: DATA.total || 0, depth: 0, guides: '' }
+        { value: '', title: '全部文件夹', count: visibleTotal, depth: 0, guides: '' }
       ];
       const walk = (nodes, depth, ancestors) => {
         nodes.forEach((node, index) => {
@@ -1109,7 +1114,8 @@
     const counts = new Map();
     let total = 0;
     for (const it of DATA.items || []) {
-      const ts = it && it.dateAdded;
+      if (!it || it.hidden) continue;
+      const ts = it.dateAdded;
       if (!ts || ts < startMs) continue;
       const key = formatDayKey(new Date(ts));
       counts.set(key, (counts.get(key) || 0) + 1);
@@ -1166,15 +1172,14 @@
     }
     const emptyFolders = Array.isArray(DATA.emptyFolders) ? DATA.emptyFolders.length : 0;
 
-    if (!untagged && !duplicateGroups && !emptyFolders && !hiddenCount) {
+    if (!untagged && !duplicateGroups && !emptyFolders) {
       box.innerHTML = `<div class="nt-health-ok">${ICON('check')}<span>书签库很整洁</span></div>`;
       return;
     }
     const metrics = [
       { label: '未打标', count: untagged, tip: '打开管理面板查看并补充标签' },
       { label: '重复网址', count: duplicateGroups, tip: '打开管理面板清理重复书签' },
-      { label: '空文件夹', count: emptyFolders, tip: '打开管理面板清理空文件夹' },
-      { label: '已隐藏', count: hiddenCount, tip: '打开管理面板管理已隐藏的书签' }
+      { label: '空文件夹', count: emptyFolders, tip: '打开管理面板清理空文件夹' }
     ].filter(m => m.count > 0);
     box.innerHTML = metrics
       .map(
