@@ -638,10 +638,10 @@
   width: 100%;
   /* 卡片高度自适应：标签全部展开后同行卡片由 grid 拉伸到同一高度 */
   min-height: 112px;
-  overflow: hidden;
+  /* 允许选中光晕与聚焦环完整溢出，圆角裁切由内部 .nt-card 负责 */
+  overflow: visible;
   border-radius: var(--radius);
-  /* 悬浮只提升阴影，不做位移放大（安静克制的工具界面） */
-  transition: box-shadow var(--dur) var(--ease);
+  transition: transform var(--dur-smooth) var(--ease-spring);
 }
 .nt-card-wrap.editing {
   height: auto;
@@ -666,19 +666,40 @@
   text-decoration: none;
   color: inherit;
   transition:
-    border-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
+    transform var(--dur-smooth) var(--ease-spring),
+    background var(--dur) var(--ease-spring),
+    border-color var(--dur) var(--ease-spring),
+    box-shadow var(--dur-smooth) var(--ease-spring);
 }
 .nt-card-wrap:hover .nt-card,
 .nt-card-wrap:focus-within .nt-card {
-  border-color: var(--line-2);
-  box-shadow: var(--shadow);
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--primary) 36%, var(--line-2));
+  box-shadow:
+    0 12px 26px -12px color-mix(in srgb, var(--ink) 18%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--primary) 10%, transparent),
+    var(--shadow-sm);
+}
+.nt-card-wrap:hover .nt-card-title,
+.nt-card-wrap:focus-within .nt-card-title {
+  color: color-mix(in srgb, var(--primary) 82%, var(--ink));
+}
+.nt-card-wrap:hover .nt-fav,
+.nt-card-wrap:focus-within .nt-fav {
+  transform: scale(1.04);
+  border-color: color-mix(in srgb, var(--primary) 26%, var(--line));
+}
+.nt-card-wrap:active:not(.editing) .nt-card {
+  transform: translateY(0) scale(0.992);
+  transition-duration: 90ms;
 }
 .nt-card-wrap.nt-card-opening .nt-card {
+  transform: none;
   border-color: var(--line);
   box-shadow: none;
 }
 .nt-card:focus-visible {
+  border-color: var(--primary);
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
@@ -695,6 +716,10 @@
   /* 中性底衬：favicon 缺失时露出的首字母块（不再按域名上色） */
   background: var(--fav-bg);
   border: 1px solid var(--line);
+  transition:
+    transform var(--dur-smooth) var(--ease-spring),
+    border-color var(--dur) var(--ease-spring),
+    box-shadow var(--dur) var(--ease-spring);
 }
 /* favicon 缺失/加载失败时的首字母兜底（读作次级文本，不抢主色） */
 .nt-fav-fallback {
@@ -736,6 +761,7 @@
   -webkit-box-orient: vertical;
   /* 给右上角的悬浮操作条留出呼吸位（hover 时才出现） */
   padding-right: var(--space-4);
+  transition: color var(--dur) var(--ease-spring);
 }
 .nt-card-host {
   font-size: var(--fs-meta);
@@ -763,6 +789,10 @@
   font-weight: 500;
   border: 1px solid var(--line);
   white-space: nowrap;
+  transition:
+    background var(--dur) var(--ease-spring),
+    border-color var(--dur) var(--ease-spring),
+    color var(--dur) var(--ease-spring);
 }
 .nt-tag-chip.more {
   background: var(--surface-sub);
@@ -849,16 +879,20 @@
   box-shadow: var(--shadow-sm);
   opacity: 0;
   visibility: hidden;
+  transform: translateY(-4px) scale(0.96);
   pointer-events: none;
   transition:
-    opacity var(--dur-fast) var(--ease),
-    visibility var(--dur-fast) var(--ease);
+    opacity var(--dur) var(--ease-spring),
+    visibility var(--dur) var(--ease-spring),
+    transform var(--dur) var(--ease-spring),
+    border-color var(--dur) var(--ease-spring);
   z-index: 2;
 }
 .nt-card-wrap:hover .nt-actions,
 .nt-card-wrap:focus-within .nt-actions {
   opacity: 1;
   visibility: visible;
+  transform: translateY(0) scale(1);
   pointer-events: auto;
 }
 /* 触屏没有 hover：操作条常驻 */
@@ -876,6 +910,7 @@
 .nt-card-wrap.nt-card-opening .nt-actions {
   opacity: 0;
   visibility: hidden;
+  transform: translateY(-4px) scale(0.96);
   pointer-events: none;
 }
 .nt-action {
@@ -894,12 +929,16 @@
   justify-content: center;
   pointer-events: auto;
   transition:
-    background var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease);
+    background var(--dur-fast) var(--ease-spring),
+    color var(--dur-fast) var(--ease-spring),
+    transform var(--dur-fast) var(--ease-spring);
 }
 .nt-action:hover {
   background: var(--surface-sub);
   color: var(--ink);
+}
+.nt-action:active {
+  transform: scale(0.9);
 }
 .nt-action.danger:hover {
   background: var(--danger-soft);
@@ -1191,12 +1230,16 @@
 /* 减弱动态效果偏好：去掉位移/过渡，仅保留状态变化本身 */
 @media (prefers-reduced-motion: reduce) {
   .nt-card-wrap,
+  .nt-card-wrap::before,
   .nt-card,
+  .nt-card-title,
+  .nt-fav,
   .nt-actions,
   .nt-action,
   .nt-tag,
   .nt-tag-chip,
   .nt-row-link,
+  .nt-row-title,
   .nt-view-btn,
   .nt-panel-btn,
   .nt-tab-open,
@@ -1219,8 +1262,15 @@
   }
   .nt-card-wrap:hover,
   .nt-card-wrap:focus-within,
+  .nt-card-wrap:hover .nt-card,
+  .nt-card-wrap:focus-within .nt-card,
+  .nt-card-wrap.kb-active .nt-card,
+  .nt-card-wrap:active .nt-card,
+  .nt-card-wrap:hover .nt-fav,
+  .nt-card-wrap.kb-active .nt-fav,
   .nt-tag:hover,
-  .nt-action:hover {
+  .nt-action:hover,
+  .nt-action:active {
     transform: none;
   }
 }
@@ -1523,15 +1573,46 @@
   color: var(--primary);
 }
 
-/* ===== 键盘高亮（j/k 与方向键移动，复用 --primary-soft 语义）===== */
+/* ===== 键盘高亮（j/k 与方向键移动，通透渐变底衬 + 单层主色描边 + 柔光环 + 轻浮抬起）===== */
 .nt-card-wrap.kb-active {
-  background: var(--primary-soft);
-  border-radius: 12px;
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
+  background: transparent;
+  border-radius: var(--radius);
+  outline: none;
 }
-.nt-card-wrap.kb-active .nt-card {
-  border-color: var(--primary);
+.nt-card-wrap.kb-active .nt-card,
+.nt-card-wrap.kb-active:hover .nt-card,
+.nt-card-wrap.kb-active:focus-within .nt-card {
+  transform: translateY(-2px);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--primary-soft) 88%, var(--panel)) 0%,
+    color-mix(in srgb, var(--primary-soft) 44%, var(--panel)) 100%
+  );
+  border-color: color-mix(in srgb, var(--primary) 82%, var(--line));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent),
+    0 12px 28px -12px color-mix(in srgb, var(--primary) 30%, transparent),
+    var(--shadow-sm);
+}
+.nt-card-wrap.kb-active .nt-card-title {
+  color: var(--primary);
+}
+.nt-card-wrap.kb-active .nt-fav {
+  transform: scale(1.04);
+  border-color: color-mix(in srgb, var(--primary) 38%, var(--line));
+  box-shadow: 0 2px 8px -2px color-mix(in srgb, var(--primary) 24%, transparent);
+}
+.nt-card-wrap.kb-active .nt-tag-chip:not(.more) {
+  background: color-mix(in srgb, var(--panel) 75%, var(--primary-soft));
+  border-color: color-mix(in srgb, var(--primary) 24%, var(--line));
+  color: color-mix(in srgb, var(--primary) 72%, var(--ink));
+}
+.nt-card-wrap.kb-active .nt-actions {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+  border-color: color-mix(in srgb, var(--primary) 28%, var(--line));
 }
 
 /* ===== 虚拟化：结果 >200 条时跳过屏外卡片的布局/绘制（Chrome 原生）===== */
@@ -1540,6 +1621,13 @@
   /* 估算值贴近卡片真实高度（112~140px）：180px 会让滚动条总长度先短后长，
      首次滚动时能看到滚动条跳一下 */
   contain-intrinsic-size: auto 128px;
+}
+/* 交互中的单张卡片放开 paint 裁切，保证悬浮微抬与 3px 柔光环完整呈现 */
+.nt-grid.is-virt .nt-card-wrap:hover,
+.nt-grid.is-virt .nt-card-wrap:focus-within,
+.nt-grid.is-virt .nt-card-wrap.kb-active {
+  content-visibility: visible;
+  z-index: 1;
 }
 .nt-grid.is-virt.is-list .nt-card-wrap {
   contain-intrinsic-size: auto 28px;
@@ -1574,7 +1662,27 @@
   border-radius: 0;
   background: transparent;
   overflow: visible;
-  transition: background 0.1s;
+  transition:
+    background var(--dur) var(--ease-spring),
+    box-shadow var(--dur) var(--ease-spring);
+}
+/* 左侧圆角胶囊指示条：悬浮隐现淡锚点，键盘选中时丝滑舒展 */
+.nt-grid.is-list .nt-card-wrap::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--primary);
+  opacity: 0;
+  transform: scaleY(0.35);
+  transform-origin: center;
+  pointer-events: none;
+  transition:
+    opacity var(--dur) var(--ease-spring),
+    transform var(--dur-smooth) var(--ease-spring);
 }
 /* 分隔线画在行上沿：首行不画，避免与容器描边叠成双线 */
 .nt-grid.is-list .nt-card-wrap + .nt-card-wrap {
@@ -1583,18 +1691,51 @@
 .nt-grid.is-list .nt-card-wrap:hover,
 .nt-grid.is-list .nt-card-wrap:focus-within {
   transform: none;
-  background: var(--surface-sub);
+  background: color-mix(in srgb, var(--surface-sub) 85%, transparent);
 }
-/* 键盘高亮：内描边不占位、不会被容器 overflow 裁掉 */
-.nt-grid.is-list .nt-card-wrap.kb-active {
-  background: var(--primary-soft);
+.nt-grid.is-list .nt-card-wrap:hover::before,
+.nt-grid.is-list .nt-card-wrap:focus-within::before {
+  opacity: 0.36;
+  transform: scaleY(0.68);
+}
+.nt-grid.is-list .nt-card-wrap:hover .nt-row-title,
+.nt-grid.is-list .nt-card-wrap:focus-within .nt-row-title {
+  color: color-mix(in srgb, var(--primary) 75%, var(--ink));
+}
+.nt-grid.is-list .nt-card-wrap:hover .nt-fav,
+.nt-grid.is-list .nt-card-wrap:focus-within .nt-fav {
+  transform: scale(1.08);
+}
+/* 键盘高亮：左侧圆角胶囊指示条舒展 + 通透横向渐变底衬 + 极淡主色分隔线 */
+.nt-grid.is-list .nt-card-wrap.kb-active,
+.nt-grid.is-list .nt-card-wrap.kb-active:hover,
+.nt-grid.is-list .nt-card-wrap.kb-active:focus-within {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--primary-soft) 92%, var(--panel)) 0%,
+    color-mix(in srgb, var(--primary-soft) 48%, var(--panel)) 100%
+  );
   border-radius: 0;
-  outline: 1px solid var(--primary);
-  outline-offset: -1px;
+  outline: none;
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--primary) 16%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--primary) 16%, transparent);
+}
+.nt-grid.is-list .nt-card-wrap.kb-active::before,
+.nt-grid.is-list .nt-card-wrap.kb-active:hover::before {
+  opacity: 1;
+  transform: scaleY(1);
+}
+.nt-grid.is-list .nt-card-wrap.kb-active .nt-row-title {
+  color: var(--primary);
+}
+.nt-grid.is-list .nt-card-wrap.kb-active .nt-row-host {
+  color: var(--ink-2);
 }
 .nt-grid.is-list .nt-card-wrap.kb-active .nt-actions {
   opacity: 1;
-  transform: none;
+  visibility: visible;
+  transform: translateX(0) scale(1);
   pointer-events: auto;
 }
 /* 行内编辑：单行布局换成整行编辑面板 */
@@ -1626,6 +1767,7 @@
   color: inherit;
 }
 .nt-row-link:focus-visible {
+  background: color-mix(in srgb, var(--primary-soft) 65%, transparent);
   outline: 2px solid var(--primary);
   outline-offset: -2px;
 }
@@ -1654,6 +1796,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: color var(--dur) var(--ease-spring);
 }
 .nt-row-host,
 .nt-row-folder {
@@ -1720,22 +1863,22 @@
   box-shadow: none;
   opacity: 0;
   visibility: visible;
-  /* 从行尾滑入 4px，比单纯淡入更有指向性 */
-  transform: translateX(4px);
+  /* 从行尾轻盈滑入 + 微缩放，收尾丝滑更有指向性 */
+  transform: translateX(6px) scale(0.96);
   pointer-events: none;
   transition:
-    opacity var(--dur-fast) var(--ease),
-    transform var(--dur-fast) var(--ease);
+    opacity var(--dur) var(--ease-spring),
+    transform var(--dur) var(--ease-spring);
 }
 .nt-grid.is-list .nt-card-wrap:hover .nt-actions,
 .nt-grid.is-list .nt-card-wrap:focus-within .nt-actions {
   opacity: 1;
-  transform: none;
+  transform: translateX(0) scale(1);
   pointer-events: auto;
 }
 .nt-grid.is-list .nt-card-wrap.nt-card-opening .nt-actions {
   opacity: 0;
-  transform: translateX(4px);
+  transform: translateX(6px) scale(0.96);
 }
 /* 24px 热区里让出 1px 描边，图标才放得下完整的 16px */
 .nt-grid.is-list .nt-action {

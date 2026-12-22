@@ -754,24 +754,26 @@ mark {
 .search-results-list .search-result-row {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   box-shadow: var(--shadow-sm);
+  /* 放开 paint 裁切，让搜索卡片选中时的 3px 柔光环完整呈现 */
+  content-visibility: visible;
   transition:
-    background 0.12s,
-    border-color 0.12s,
-    box-shadow 0.12s;
+    transform var(--dur-smooth) var(--ease-spring),
+    background var(--dur) var(--ease-spring),
+    border-color var(--dur) var(--ease-spring),
+    box-shadow var(--dur-smooth) var(--ease-spring);
+}
+.search-results-list .search-result-row::before {
+  display: none;
 }
 .search-results-list .search-result-row:hover {
-  background: var(--bg);
-  border-color: var(--primary-3);
-}
-.row:has(.sel:checked) {
-  background: var(--primary-soft);
-  outline: 1px solid var(--primary-3);
-}
-.search-results-list .search-result-row:has(.sel:checked) {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+  transform: translateY(-1px);
+  background: var(--panel);
+  border-color: color-mix(in srgb, var(--primary) 38%, var(--line-2));
+  box-shadow:
+    0 8px 20px -10px color-mix(in srgb, var(--ink) 16%, transparent),
+    var(--shadow-sm);
 }
 
 /* ===== 列表组 ===== */
@@ -835,13 +837,85 @@ mark {
   gap: 10px;
   padding: 8px 10px 8px 48px;
   border-radius: var(--radius-sm);
-  transition: background 0.12s;
+  transition:
+    transform var(--dur-fast) var(--ease-spring),
+    background var(--dur) var(--ease-spring),
+    box-shadow var(--dur) var(--ease-spring),
+    border-color var(--dur) var(--ease-spring);
   position: relative;
   content-visibility: auto;
   contain-intrinsic-size: auto 66px;
 }
+/* 左侧圆角胶囊指示条：悬浮淡现，多选/键盘选中时丝滑舒展 */
+.row::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--primary);
+  opacity: 0;
+  transform: scaleY(0.32);
+  transform-origin: center;
+  pointer-events: none;
+  transition:
+    opacity var(--dur) var(--ease-spring),
+    transform var(--dur-smooth) var(--ease-spring);
+}
+.group-body .row + .row {
+  margin-top: 2px;
+}
 .row:hover {
-  background: var(--bg);
+  background: color-mix(in srgb, var(--surface-sub) 88%, var(--panel));
+}
+.row.clickable:hover::before {
+  opacity: 0.36;
+  transform: scaleY(0.62);
+}
+.row.clickable:active:not(.dragging) {
+  transform: scale(0.994);
+}
+.row:hover .fav {
+  transform: scale(1.06);
+}
+/* 复选框多选态：放在 :hover 之后避免悬浮冲淡选中底色，左侧胶囊指示条舒展 + 通透渐变浅底 */
+.row:has(.sel:checked) {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--primary-soft) 92%, var(--panel)) 0%,
+    color-mix(in srgb, var(--primary-soft) 52%, var(--panel)) 100%
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 20%, transparent);
+}
+.row:has(.sel:checked)::before,
+.row:has(.sel:checked):hover::before {
+  opacity: 1;
+  transform: scaleY(1);
+}
+.row:has(.sel:checked):hover {
+  background: linear-gradient(
+    90deg,
+    var(--primary-soft) 0%,
+    color-mix(in srgb, var(--primary-soft) 68%, var(--panel)) 100%
+  );
+}
+.row:has(.sel:checked) .title {
+  color: var(--ink);
+}
+.search-results-list .search-result-row:has(.sel:checked),
+.search-results-list .search-result-row:has(.sel:checked):hover {
+  transform: translateY(-1px);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--primary-soft) 88%, var(--panel)) 0%,
+    color-mix(in srgb, var(--primary-soft) 46%, var(--panel)) 100%
+  );
+  border-color: color-mix(in srgb, var(--primary) 82%, var(--line));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--primary) 15%, transparent),
+    0 8px 20px -10px color-mix(in srgb, var(--primary) 26%, transparent);
 }
 .row:focus-visible {
   outline: 2px solid var(--primary);
@@ -855,6 +929,7 @@ mark {
   margin-top: 1px;
   flex-shrink: 0;
   background: var(--fav-bg);
+  transition: transform var(--dur-smooth) var(--ease-spring);
 }
 .row .meta {
   flex: 1;
@@ -869,6 +944,7 @@ mark {
   display: flex;
   align-items: center;
   gap: 6px;
+  transition: color var(--dur) var(--ease-spring);
 }
 .row .url {
   color: var(--muted);
@@ -904,24 +980,29 @@ mark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 0;
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
   border-radius: 0;
   background: var(--panel);
   color: var(--muted);
+  box-shadow: var(--shadow-sm);
   cursor: pointer;
   opacity: 0;
+  transform: translateX(4px);
   pointer-events: none;
   transition:
-    opacity var(--dur-fast) var(--ease),
-    background var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease);
+    opacity var(--dur) var(--ease-spring),
+    transform var(--dur) var(--ease-spring),
+    background var(--dur-fast) var(--ease-spring),
+    color var(--dur-fast) var(--ease-spring);
 }
 .row > .row-edit {
   right: 10px;
+  border-left-width: 0;
   border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
 }
 .row > .row-ai {
   right: 38px;
+  border-left-width: 0;
 }
 .row > .row-eye {
   right: 66px;
@@ -933,10 +1014,17 @@ mark {
 .row:focus-within > .row-eye,
 .row:focus-within > .row-ai,
 .row:focus-within > .row-edit,
+.row.kb-focus > .row-eye,
+.row.kb-focus > .row-ai,
+.row.kb-focus > .row-edit,
+.row.kb-active > .row-eye,
+.row.kb-active > .row-ai,
+.row.kb-active > .row-edit,
 .row > .row-eye:focus-visible,
 .row > .row-ai:focus-visible,
 .row > .row-edit:focus-visible {
   opacity: 1;
+  transform: translateX(0);
   pointer-events: auto;
 }
 .row > .row-eye:hover,
@@ -944,6 +1032,11 @@ mark {
 .row > .row-edit:hover {
   background: var(--surface-sub-hover);
   color: var(--primary);
+}
+.row > .row-eye:active,
+.row > .row-ai:active,
+.row > .row-edit:active {
+  transform: scale(0.92);
 }
 .row > .row-eye .ico,
 .row > .row-ai .ico,
@@ -1508,16 +1601,23 @@ mark {
 }
 .row.clickable .title::after {
   content: ' ↗';
+  display: inline-block;
   font-size: var(--fs-meta);
   color: var(--muted);
   opacity: 0;
-  transition: opacity 0.12s;
+  transform: translate(-3px, 2px);
+  transition:
+    opacity var(--dur) var(--ease-spring),
+    transform var(--dur) var(--ease-spring),
+    color var(--dur) var(--ease-spring);
 }
 .row.clickable:hover .title {
   color: var(--primary);
 }
 .row.clickable:hover .title::after {
   opacity: 1;
+  color: var(--primary);
+  transform: translate(0, 0);
 }
 
 /* ===== 新增书签抽屉 ===== */
@@ -2417,18 +2517,32 @@ mark {
 .row.folder-row {
   align-items: center;
   gap: var(--space-2);
-  border-left: 3px solid transparent;
-  transition:
-    background var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease);
 }
 .row.folder-row:hover {
-  background: var(--bg);
-  border-left-color: var(--primary-3);
+  background: color-mix(in srgb, var(--surface-sub) 88%, var(--panel));
+}
+.row.folder-row:has(.sel:checked),
+.row.folder-row:has(.sel:checked):hover {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 20%, transparent);
+}
+.row.folder-row:has(.sel:checked) .f-icon {
+  color: var(--primary);
+}
+.row.folder-row:has(.sel:checked) .f-count {
+  background: var(--panel);
+  border-color: color-mix(in srgb, var(--primary) 28%, var(--line));
+  color: var(--primary);
 }
 .row.folder-row .f-icon {
   color: var(--ink-2);
   flex-shrink: 0;
+  transition:
+    color var(--dur) var(--ease-spring),
+    transform var(--dur-smooth) var(--ease-spring);
+}
+.row.folder-row:hover .f-icon {
+  color: var(--primary);
+  transform: scale(1.06);
 }
 .row.folder-row.f-empty .f-icon {
   color: var(--muted);
@@ -3711,12 +3825,40 @@ mark {
   }
 }
 
-/* ===== 键盘导航高亮（j/k 移动） ===== */
-.row.kb-focus {
-  background: var(--primary-soft);
-  outline: 1.5px solid var(--primary-3);
+/* ===== 键盘导航高亮（j/k 移动：比多选态更清晰的聚焦边框 + 左侧胶囊指示条舒展 + 标题主色） ===== */
+.row.kb-focus,
+.row.kb-active {
+  background: linear-gradient(
+    90deg,
+    var(--primary-soft) 0%,
+    color-mix(in srgb, var(--primary-soft) 60%, var(--panel)) 100%
+  );
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--primary) 46%, transparent);
 }
-.row.kb-focus .title {
+.row.kb-focus::before,
+.row.kb-active::before {
+  opacity: 1;
+  transform: scaleY(1);
+}
+.search-results-list .search-result-row.kb-focus,
+.search-results-list .search-result-row.kb-active {
+  transform: translateY(-1px);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--primary-soft) 92%, var(--panel)) 0%,
+    color-mix(in srgb, var(--primary-soft) 52%, var(--panel)) 100%
+  );
+  border-color: var(--primary);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent),
+    0 10px 22px -12px color-mix(in srgb, var(--primary) 28%, transparent);
+}
+.row.kb-focus .title,
+.row.kb-active .title,
+.row.folder-row.kb-focus .f-name,
+.row.folder-row.kb-active .f-name,
+.row.folder-row.kb-focus .f-icon,
+.row.folder-row.kb-active .f-icon {
   color: var(--primary);
 }
 
