@@ -1,0 +1,6 @@
+072cd007fcb37deaaea08de1928c2e8fb22a9df799c8085a615bdfdb03f63cbd  BookmarkManager-Updater-Setup-1.1.1-windows-x64.exe
+346b74566eb613d3c2513c6e4e07b986293f57f5d87856ba4f5b8e533f7bb29f  bookmark-manager-1.1.1.zip
+8d6e3a2386a62760bfd82bf760422dede8c575ca55ade15e6edce3b849036d4e  bookmark-manager-updater-1.1.1-darwin-amd64.tar.gz
+ab41795dfe8171867defde60ee5ed8a32b5c83a9843e8ac9a819256d0f1f8548  bookmark-manager-updater-1.1.1-darwin-arm64.tar.gz
+94d03aa64dda1816b5909ff47aa6d994fa198e328fdaf62d0be03826639acd14  bookmark-manager-updater-1.1.1-linux-amd64.tar.gz
+d1104618ba46c0d885a7984738b38a2665c6cfcf2337d4b69fa6b5d369f8c05c  bookmark-manager-updater-1.1.1-windows-amd64.exe

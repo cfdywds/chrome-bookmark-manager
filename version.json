@@ -1,0 +1,98 @@
+{
+  "version": "1.1.1",
+  "versionTag": "v1.1.1",
+  "title": "书签管家 v1.1.1",
+  "changelog": "### Changed\n\n- 隐藏书签切换为隐私隐藏模式：新标签页列表与搜索、顶部与目录计数、近 12 周热力图及右侧栏洞察均彻底排除隐藏书签，且不在新标签页暴露已隐藏计数入口；管理面板日常搜索、文件夹视图与失效体检同步排除隐藏项，仅在专属「隐藏」页单独查看与检索。\n- 全面优化书签卡片与列表选中样式及微交互动效：新增 `--dur-smooth` 与 `--ease-spring` 丝滑缓动曲线，卡片采用通透渐变底衬、单层主色描边、3px 柔光环与轻浮按压回弹，并放开交互态虚拟化裁切；紧凑列表与管理面板书签/文件夹行统一为左侧圆角胶囊动态舒展指示条，同时修复悬停覆盖多选底色的优先级问题。",
+  "publishedAt": "2026-12-22 05:39:30 UTC",
+  "htmlUrl": "https://github.com/cfdywds/chrome-bookmark-manager/releases/tag/v1.1.1",
+  "extensionDownloadUrl": "https://github.com/cfdywds/chrome-bookmark-manager/releases/download/v1.1.1/bookmark-manager-1.1.1.zip",
+  "extensionSha256": "346b74566eb613d3c2513c6e4e07b986293f57f5d87856ba4f5b8e533f7bb29f",
+  "artifacts": {
+    "extension": {
+      "name": "bookmark-manager-1.1.1.zip",
+      "sha256": "346b74566eb613d3c2513c6e4e07b986293f57f5d87856ba4f5b8e533f7bb29f",
+      "size": 309473,
+      "sizeText": "302.2 KB",
+      "downloadUrl": "https://github.com/cfdywds/chrome-bookmark-manager/releases/download/v1.1.1/bookmark-manager-1.1.1.zip"
+    },
+    "BookmarkManager-Updater-Setup-1.1.1-windows-x64.exe": {
+      "name": "BookmarkManager-Updater-Setup-1.1.1-windows-x64.exe",
+      "sha256": "072cd007fcb37deaaea08de1928c2e8fb22a9df799c8085a615bdfdb03f63cbd",
+      "size": 3961179,
+      "sizeText": "3.78 MB",
+      "downloadUrl": "https://github.com/cfdywds/chrome-bookmark-manager/releases/download/v1.1.1/BookmarkManager-Updater-Setup-1.1.1-windows-x64.exe"
+    },
+    "bookmark-manager-1.1.1.zip": {
+      "name": "bookmark-manager-1.1.1.zip",
+      "sha256": "346b74566eb613d3c2513c6e4e07b986293f57f5d87856ba4f5b8e533f7bb29f",
+      "size": 309473,
+      "sizeText": "302.2 KB",
+      "downloadUrl": "https://github.com/cfdywds/chrome-bookmark-manager/releases/download/v1.1.1/bookmark-manager-1.1.1.zip"
+    },
+    "bookmark-manager-updater-1.1.1-darwin-amd64.tar.gz": {
+      "name": "bookmark-manager-updater-1.1.1-darwin-amd64.tar.gz",
+      "sha256": "8d6e3a2386a62760bfd82bf760422dede8c575ca55ade15e6edce3b849036d4e",
+      "size": 2411844,
+      "sizeText": "2.30 MB",
+      "downloadUrl": "https://github.com/cfdywds/chrome-bookmark-manager/releases/download/v1.1.1/bookmark-manager-updater-1.1.1-darwin-amd64.tar.gz"
+    },
+    "bookmark-manager-updater-1.1.1-darwin-arm64.tar.gz": {
+      "name": "bookmark-manager-updater-1.1.1-darwin-arm64.tar.gz",
+      "sha256": "ab41795dfe8171867defde60ee5ed8a32b5c83a9843e8ac9a819256d0f1f8548",
+      "size": 2255862,
+      "sizeText": "2.15 MB",
+      "downloadUrl": "https://github.com/cfdywds/chrome-bookmark-manager/releases/download/v1.1.1/bookmark-manager-updater-1.1.1-darwin-arm64.tar.gz"
+    },
+    "bookmark-manager-updater-1.1.1-linux-amd64.tar.gz": {
+      "name": "bookmark-manager-updater-1.1.1-linux-amd64.tar.gz",
+      "sha256": "94d03aa64dda1816b5909ff47aa6d994fa198e328fdaf62d0be03826639acd14",
+      "size": 2369387,
+      "sizeText": "2.26 MB",
+      "downloadUrl": "https://github.com/cfdywds/chrome-bookmark-manager/releases/download/v1.1.1/bookmark-manager-updater-1.1.1-linux-amd64.tar.gz"
+    },
+    "bookmark-manager-updater-1.1.1-windows-amd64.exe": {
+      "name": "bookmark-manager-updater-1.1.1-windows-amd64.exe",
+      "sha256": "d1104618ba46c0d885a7984738b38a2665c6cfcf2337d4b69fa6b5d369f8c05c",
+      "size": 5740032,
+      "sizeText": "5.47 MB",
+      "downloadUrl": "https://github.com/cfdywds/chrome-bookmark-manager/releases/download/v1.1.1/bookmark-manager-updater-1.1.1-windows-amd64.exe"
+    }
+  },
+  "helpers": {
+    "windowsInstaller": {
+      "name": "BookmarkManager-Updater-Setup-1.1.1-windows-x64.exe",
+      "sha256": "072cd007fcb37deaaea08de1928c2e8fb22a9df799c8085a615bdfdb03f63cbd",
+      "size": 3961179,
+      "sizeText": "3.78 MB",
+      "downloadUrl": "https://github.com/cfdywds/chrome-bookmark-manager/releases/download/v1.1.1/BookmarkManager-Updater-Setup-1.1.1-windows-x64.exe"
+    },
+    "windowsBinary": {
+      "name": "bookmark-manager-updater-1.1.1-windows-amd64.exe",
+      "sha256": "d1104618ba46c0d885a7984738b38a2665c6cfcf2337d4b69fa6b5d369f8c05c",
+      "size": 5740032,
+      "sizeText": "5.47 MB",
+      "downloadUrl": "https://github.com/cfdywds/chrome-bookmark-manager/releases/download/v1.1.1/bookmark-manager-updater-1.1.1-windows-amd64.exe"
+    },
+    "macosArm64": {
+      "name": "bookmark-manager-updater-1.1.1-darwin-arm64.tar.gz",
+      "sha256": "ab41795dfe8171867defde60ee5ed8a32b5c83a9843e8ac9a819256d0f1f8548",
+      "size": 2255862,
+      "sizeText": "2.15 MB",
+      "downloadUrl": "https://github.com/cfdywds/chrome-bookmark-manager/releases/download/v1.1.1/bookmark-manager-updater-1.1.1-darwin-arm64.tar.gz"
+    },
+    "macosAmd64": {
+      "name": "bookmark-manager-updater-1.1.1-darwin-amd64.tar.gz",
+      "sha256": "8d6e3a2386a62760bfd82bf760422dede8c575ca55ade15e6edce3b849036d4e",
+      "size": 2411844,
+      "sizeText": "2.30 MB",
+      "downloadUrl": "https://github.com/cfdywds/chrome-bookmark-manager/releases/download/v1.1.1/bookmark-manager-updater-1.1.1-darwin-amd64.tar.gz"
+    },
+    "linuxAmd64": {
+      "name": "bookmark-manager-updater-1.1.1-linux-amd64.tar.gz",
+      "sha256": "94d03aa64dda1816b5909ff47aa6d994fa198e328fdaf62d0be03826639acd14",
+      "size": 2369387,
+      "sizeText": "2.26 MB",
+      "downloadUrl": "https://github.com/cfdywds/chrome-bookmark-manager/releases/download/v1.1.1/bookmark-manager-updater-1.1.1-linux-amd64.tar.gz"
+    }
+  }
+}
