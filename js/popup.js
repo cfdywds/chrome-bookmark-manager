@@ -787,7 +787,9 @@ async function undoDelete(items) {
 // ---------- 渲染辅助 ----------
 function openBookmarkUrl(rawUrl, active) {
   try {
-    chrome.tabs.create({ url: BM.normalizeHttpUrl(rawUrl).href, active: !!active });
+    const href = BM.normalizeHttpUrl(rawUrl).href;
+    chrome.tabs.create({ url: href, active: !!active });
+    if (BM.recordBookmarkUsage) void BM.recordBookmarkUsage(href);
   } catch (e) {
     toast('这个链接不是普通网页（http/https），无法打开', 'warn');
   }

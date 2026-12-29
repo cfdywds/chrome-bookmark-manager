@@ -4,6 +4,10 @@
 
   const STORAGE_KEY = 'bmNewtabSearchEngine';
   const DEFAULT_ENGINE = 'google';
+  // 单击回车打开首条书签与双击回车使用搜索引擎的判定时间窗口（毫秒）
+  const DOUBLE_ENTER_DELAY_MS = 280;
+  // 无匹配书签直接搜索后的短时去重窗口，避免习惯性双击连开两个重复搜索页
+  const EMPTY_SEARCH_DEDUP_MS = 500;
   const ENGINES = Object.freeze({
     google: {
       label: 'Google',
@@ -186,12 +190,135 @@
     updateEngineLogo(select);
   }
 
+  function openUrlInNewTab(url) {
+    if (!url) return false;
+    const fallback = () => {
+      if (typeof window !== 'undefined' && typeof window.open === 'function') {
+        window.open(url, '_blank', 'noopener');
+      }
+    };
+    try {
+      if (
+        typeof chrome !== 'undefined' &&
+        chrome.tabs &&
+        typeof chrome.tabs.create === 'function'
+      ) {
+        const task = chrome.tabs.create({ url, active: true });
+        if (task && typeof task.catch === 'function') task.catch(fallback);
+        return true;
+      }
+    } catch (e) {
+      /* 扩展 tabs API 不可用时退回 window.open */
+    }
+    fallback();
+    return true;
+  }
+
   function submitSearch(input, select) {
     const engine = ENGINES[normalizeEngineId(select && select.value)];
     const url = buildSearchUrl(input.value, engine.template);
     if (!url) return false;
-    window.location.assign(url);
-    return true;
+    return openUrlInNewTab(url);
+  }
+
+  // 单击回车打开首条匹配书签、双击回车使用搜索引擎搜索的状态控制器
+  function createSearchEnterController(options) {
+    const opts = options || {};
+    const doubleEnterDelay =
+      typeof opts.doubleEnterDelay === 'number' && opts.doubleEnterDelay >= 0
+        ? opts.doubleEnterDelay
+        : DOUBLE_ENTER_DELAY_MS;
+    const emptyDedupMs =
+      typeof opts.emptyDedupMs === 'number' && opts.emptyDedupMs >= 0
+        ? opts.emptyDedupMs
+        : EMPTY_SEARCH_DEDUP_MS;
+    const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
+    const setTimer = typeof opts.setTimer === 'function' ? opts.setTimer : setTimeout;
+    const clearTimer = typeof opts.clearTimer === 'function' ? opts.clearTimer : clearTimeout;
+
+    let pendingTimer = null;
+    let pendingQuery = '';
+    let lastInstantSearchQuery = '';
+    let lastInstantSearchAt = 0;
+
+    function cancel() {
+      if (pendingTimer !== null) {
+        clearTimer(pendingTimer);
+        pendingTimer = null;
+      }
+      pendingQuery = '';
+    }
+
+    function handleKeyDown(event) {
+      if (!event) return false;
+      if (event.key !== 'Enter') {
+        // 按下其它键（如方向键、Esc、输入字符）时立刻取消等待中的单击回车
+        if (pendingTimer !== null) cancel();
+        return false;
+      }
+      // 忽略中文输入法组合确认键与 Alt 组合键
+      if (event.isComposing || event.keyCode === 229 || event.altKey) return false;
+      const query = String(opts.getQuery ? opts.getQuery() : '').trim();
+      if (!query) {
+        cancel();
+        return false;
+      }
+      // 长按回车产生的 repeat 事件直接拦截，避免误判为双击回车
+      if (event.repeat) {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+        return true;
+      }
+
+      if (typeof event.preventDefault === 'function') event.preventDefault();
+      if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+
+      // Ctrl/⌘+Enter：零延迟直接在新标签打开首条匹配书签
+      if (event.ctrlKey || event.metaKey) {
+        cancel();
+        const directMatch = opts.getFirstBookmark ? opts.getFirstBookmark(query) : null;
+        if (directMatch && opts.openBookmark) {
+          opts.openBookmark(directMatch, { background: Boolean(event.shiftKey) });
+        }
+        return true;
+      }
+
+      // 窗口内再次按下回车且搜索词未变 → 双击回车：取消打开书签，新标签页搜索引擎搜索
+      if (pendingTimer !== null && pendingQuery === query) {
+        cancel();
+        if (opts.openWebSearch) opts.openWebSearch(query);
+        return true;
+      }
+
+      // 新的第一次回车：先清理可能残留的旧搜索词定时器
+      cancel();
+
+      const match = opts.getFirstBookmark ? opts.getFirstBookmark(query) : null;
+      if (match) {
+        const background = Boolean(event.shiftKey);
+        pendingQuery = query;
+        pendingTimer = setTimer(() => {
+          pendingTimer = null;
+          pendingQuery = '';
+          const latestQuery = String(opts.getQuery ? opts.getQuery() : '').trim();
+          if (latestQuery !== query) return;
+          if (opts.openBookmark) opts.openBookmark(match, { background });
+        }, doubleEnterDelay);
+        return true;
+      }
+
+      // 无匹配书签：直接新标签页搜索引擎搜索（短时间同词去重，避免双击连开两页）
+      const ts = nowFn();
+      if (lastInstantSearchQuery === query && ts - lastInstantSearchAt < emptyDedupMs) {
+        return true;
+      }
+      lastInstantSearchQuery = query;
+      lastInstantSearchAt = ts;
+      if (opts.openWebSearch) opts.openWebSearch(query);
+      return true;
+    }
+
+    return { handleKeyDown, cancel };
   }
 
   // ===== 自绘引擎菜单的交互（打开/关闭/键盘导航/选择）=====
@@ -293,30 +420,59 @@
         /* 保存失败不影响本次搜索 */
       }
     });
-    // 捕获阶段先处理搜索框回车，保留 ArrowDown 后在书签列表中选择的路径。
+    const getFirstBookmark = query => {
+      if (
+        window.BMNewtabSearch &&
+        typeof window.BMNewtabSearch.getFirstSearchMatch === 'function'
+      ) {
+        return window.BMNewtabSearch.getFirstSearchMatch(query);
+      }
+      if (document.body && document.body.classList.contains('nt-minimal-mode')) return null;
+      const firstLink = document.querySelector(
+        '#ntGrid .nt-card[href], #ntGrid .nt-row-link[href]'
+      );
+      return firstLink ? { url: firstLink.href } : null;
+    };
+
+    const openBookmark = (item, openOpts) => {
+      if (
+        window.BMNewtabSearch &&
+        typeof window.BMNewtabSearch.openBookmarkInNewTab === 'function'
+      ) {
+        return window.BMNewtabSearch.openBookmarkInNewTab(item, openOpts);
+      }
+      return item && item.url ? openUrlInNewTab(item.url) : false;
+    };
+
+    const enterController = createSearchEnterController({
+      getQuery: () => input.value,
+      getFirstBookmark,
+      openBookmark,
+      openWebSearch: () => submitSearch(input, select)
+    });
+
+    input.addEventListener('input', enterController.cancel);
+    input.addEventListener('blur', enterController.cancel);
+
+    // 捕获阶段先处理搜索框回车：单击打开首条匹配书签，双击使用搜索引擎，保留 ArrowDown 列表导航。
     document.addEventListener(
       'keydown',
       event => {
-        if (
-          event.target !== input ||
-          event.key !== 'Enter' ||
-          event.isComposing ||
-          event.ctrlKey ||
-          event.metaKey
-        )
-          return;
-        const query = input.value.trim();
-        if (!query) return;
-        if (submitSearch(input, select)) {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-        }
+        if (event.target !== input) return;
+        enterController.handleKeyDown(event);
       },
       true
     );
   }
 
-  window.BMSearchEngine = { ENGINES, buildSearchUrl, normalizeEngineId };
+  window.BMSearchEngine = {
+    ENGINES,
+    DOUBLE_ENTER_DELAY_MS,
+    buildSearchUrl,
+    normalizeEngineId,
+    openUrlInNewTab,
+    createSearchEnterController
+  };
   if (document.readyState === 'loading')
     document.addEventListener('DOMContentLoaded', init, { once: true });
   else init();

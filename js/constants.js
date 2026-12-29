@@ -4,6 +4,7 @@
 
   const STORAGE_KEYS = Object.freeze({
     TAGS: 'bmTags',
+    BOOKMARK_USAGE: 'bmBookmarkUsage',
     HEALTH_IGNORED_URLS: 'bmHealthIgnoredUrls',
     HIDDEN_IDS: 'bmHiddenIds',
     HIDDEN_URLS: 'bmHiddenUrls',
@@ -51,6 +52,7 @@
     MAX_TAG_LEN: 20,
     TRASH_MAX: 5000,
     TRASH_TTL_DAYS: 30,
+    USAGE_MAX_ENTRIES: 2000,
     NATIVE_SYNC_PROTOCOL: 'BMN1',
     NATIVE_SYNC_BUCKETS: 32,
     NATIVE_SYNC_CHUNK_CHARS: 180,

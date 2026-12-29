@@ -406,6 +406,18 @@
       }
       result.push(it);
     }
+    // 搜索结果按常用度优先排序（使用次数降序 → 最近使用时间降序 → 添加时间降序），
+    // 非搜索浏览视图保持原有按最近添加降序。
+    if (hasSearchTerm) {
+      return result.sort((a, b) => {
+        const countDiff = (b.useCount || 0) - (a.useCount || 0);
+        if (countDiff !== 0) return countDiff;
+        const lastA = Math.max(a.lastUsed || 0, a.dateLastUsed || 0);
+        const lastB = Math.max(b.lastUsed || 0, b.dateLastUsed || 0);
+        if (lastB !== lastA) return lastB - lastA;
+        return (b.dateAdded || 0) - (a.dateAdded || 0);
+      });
+    }
     return useSortedCache ? result : result.sort((a, b) => (b.dateAdded || 0) - (a.dateAdded || 0));
   }
 
@@ -969,13 +981,10 @@
     if (shortcutsRendered) return;
     const el = $('#ntRailShortcuts');
     if (!el) return;
-    const isMac =
-      typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || '');
-    const mod = isMac ? '⌘' : 'Ctrl';
     const items = [
       ['Tab', '聚焦搜索'],
-      ['Enter', '网页搜索'],
-      [mod + '+↵', '打开首条'],
+      ['Enter', '打开首条'],
+      ['Enter×2', '网页搜索'],
       ['#标签', '标签筛选'],
       ['J / K', '移动选中'],
       ['Esc', '清除筛选']
@@ -1219,12 +1228,27 @@
     if (memBox) {
       memBox.addEventListener('click', async e => {
         const del = e.target.closest('[data-mem-act="delete"]');
-        if (!del) return;
-        const card = del.closest('[data-mem-id]');
+        if (del) {
+          const card = del.closest('[data-mem-id]');
+          const id = card && card.dataset.memId;
+          const it = id ? getItemById(id) : null;
+          if (!it) return;
+          await softDeleteBookmark(it);
+          return;
+        }
+        const link = e.target.closest('a[href]');
+        if (link) {
+          const card = link.closest('[data-mem-id]');
+          const id = card && card.dataset.memId;
+          if (id) trackBookmarkOpen(getItemById(id));
+        }
+      });
+      memBox.addEventListener('auxclick', e => {
+        if (e.button !== 1) return;
+        const link = e.target.closest('a[href]');
+        const card = link && link.closest('[data-mem-id]');
         const id = card && card.dataset.memId;
-        const it = id ? getItemById(id) : null;
-        if (!it) return;
-        await softDeleteBookmark(it);
+        if (id) trackBookmarkOpen(getItemById(id));
       });
       memBox.addEventListener(
         'error',
@@ -1343,17 +1367,77 @@
     return it ? { it, wrap } : null;
   }
 
-  // Shift+Enter：优先在后台新开标签页，不可用时退回 window.open
-  function openInBackground(rawUrl) {
-    const href = safeHttpUrl(rawUrl);
-    if (!href) return;
-    const fallback = () => window.open(href, '_blank', 'noopener');
-    try {
-      const task = chrome.tabs.create({ url: href, active: false });
-      if (task && typeof task.catch === 'function') task.catch(fallback);
-    } catch (e) {
-      fallback();
+  // 记录书签打开次数与最近使用时间（同步刷新内存，异步落盘），供搜索结果「常用优先」排序
+  function trackBookmarkOpen(it) {
+    if (!it) return;
+    const now = Date.now();
+    const siblings = (it.key && DATA && DATA.itemsByUrlKey && DATA.itemsByUrlKey.get(it.key)) || [
+      it
+    ];
+    for (let i = 0; i < siblings.length; i++) {
+      const entry = siblings[i];
+      entry.useCount = (entry.useCount || 0) + 1;
+      entry.lastUsed = Math.max(entry.lastUsed || 0, now);
     }
+    if (window.BM && typeof window.BM.recordBookmarkUsage === 'function') {
+      try {
+        const task = window.BM.recordBookmarkUsage(it, it.id, now);
+        if (task && typeof task.catch === 'function') task.catch(() => {});
+      } catch (e) {
+        /* 统计写入失败不影响正常打开 */
+      }
+    }
+  }
+
+  // 在新标签页打开链接（优先 chrome.tabs.create，不依赖同步用户手势，避免双击判定定时器后被拦截）
+  function openUrlInNewTab(rawUrl, options) {
+    const href = safeHttpUrl(rawUrl);
+    if (!href) return false;
+    const active = !(options && options.background);
+    const fallback = () => {
+      if (typeof window !== 'undefined' && typeof window.open === 'function') {
+        window.open(href, '_blank', 'noopener');
+      }
+    };
+    try {
+      if (chrome && chrome.tabs && typeof chrome.tabs.create === 'function') {
+        const task = chrome.tabs.create({ url: href, active });
+        if (task && typeof task.catch === 'function') task.catch(fallback);
+        return true;
+      }
+    } catch (e) {
+      /* 回退到 window.open */
+    }
+    fallback();
+    return true;
+  }
+
+  function openBookmarkInNewTab(it, options) {
+    if (!it || !safeHttpUrl(it.url)) return false;
+    trackBookmarkOpen(it);
+    return openUrlInNewTab(it.url, options);
+  }
+
+  // 获取当前搜索词命中的第一条可打开书签（同步刷新防抖，确保与当前输入一致）
+  function getFirstSearchMatch(rawQuery) {
+    if (document.body && document.body.classList.contains('nt-minimal-mode')) return null;
+    const nextSearch = String(rawQuery != null ? rawQuery : searchInput.value || '')
+      .trim()
+      .toLowerCase();
+    if (nextSearch !== search || timer) {
+      search = nextSearch;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (DATA) render();
+    }
+    if (!DATA || !search) return null;
+    const list = filtered(activeFolder);
+    for (let i = 0; i < list.length; i++) {
+      if (safeHttpUrl(list[i].url)) return list[i];
+    }
+    return null;
   }
 
   function updateMore(list) {
@@ -1535,13 +1619,12 @@
     $('#ntClear').classList.add('hidden');
     render();
   });
-  // 键盘：Ctrl/⌘+Enter 直接打开第一条匹配书签；普通非空回车交给网页搜索引擎
+  // 键盘：Ctrl/⌘+Enter 立即在新标签打开第一条匹配书签；普通单/双击回车由 newtab-search-engine.js 统筹处理
   searchInput.addEventListener('keydown', e => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-      const first = document.querySelector('#ntGrid .nt-card, #ntGrid .nt-row-link');
-      if (first) {
+      const first = getFirstSearchMatch(searchInput.value);
+      if (first && openBookmarkInNewTab(first, { background: e.shiftKey })) {
         e.preventDefault();
-        first.click();
       }
       return;
     }
@@ -1606,7 +1689,7 @@
       if (!e.shiftKey && e.target.closest && e.target.closest('a[href]')) return;
       e.preventDefault();
       if (e.shiftKey) {
-        openInBackground(target.it.url);
+        openBookmarkInNewTab(target.it, { background: true });
         return;
       }
       const link = target.wrap.querySelector('a[href]');
@@ -1614,7 +1697,7 @@
         suppressHoverAfterOpen(link);
         link.click();
       } else {
-        openInBackground(target.it.url);
+        openBookmarkInNewTab(target.it, { background: true });
       }
       return;
     }
@@ -1775,10 +1858,22 @@
   }
 
   $('#ntGrid').addEventListener('click', e => {
-    suppressHoverAfterOpen(e.target.closest('.nt-card, .nt-row-link'));
+    if (e.target.closest('[data-nt-act]')) return;
+    const card = e.target.closest('.nt-card, .nt-row-link');
+    if (card && card.hasAttribute('href')) {
+      const wrap = card.closest('.nt-card-wrap');
+      if (wrap && wrap.dataset.ntId) trackBookmarkOpen(getItemById(wrap.dataset.ntId));
+    }
+    suppressHoverAfterOpen(card);
   });
   $('#ntGrid').addEventListener('auxclick', e => {
-    if (e.button === 1) suppressHoverAfterOpen(e.target.closest('.nt-card, .nt-row-link'));
+    if (e.button !== 1 || e.target.closest('[data-nt-act]')) return;
+    const card = e.target.closest('.nt-card, .nt-row-link');
+    if (card && card.hasAttribute('href')) {
+      const wrap = card.closest('.nt-card-wrap');
+      if (wrap && wrap.dataset.ntId) trackBookmarkOpen(getItemById(wrap.dataset.ntId));
+    }
+    suppressHoverAfterOpen(card);
   });
 
   $('#ntGrid').addEventListener(
@@ -2384,10 +2479,21 @@
     }, 300);
   });
 
+  // 供 newtab-search-engine.js 协作：单双击回车打开首条匹配书签并记录常用度
+  window.BMNewtabSearch = {
+    getFirstSearchMatch,
+    openBookmarkInNewTab
+  };
+
   // 初始化：同步恢复首屏快照 + 并行读取外观配置与轻量书签分析；云端标签同步完全延后至首屏之后
   (async function init() {
+    // 第一时间同步恢复主题标记，消除任何白屏/暗屏闪烁
+    if (window.BMThemes && typeof window.BMThemes.restoreBoot === 'function') {
+      window.BMThemes.restoreBoot('newtab');
+    }
     // 统一 tooltip（data-tip）由共享原语 js/ui.js 绑定
     if (window.UI) UI.initTooltip();
+    bindThemeQuickPicker();
     bindRailsEvents();
     computeRailsVisibility();
     // 版本号：直接读 manifest，保证与实际安装版本一致

@@ -1341,13 +1341,169 @@
     return hiddenUrlCache || new Set();
   }
 
-  // 单次批量预热分析所需配置（tags / fixedTags / tagRules / domainGroups / hiddenIds），
-  // 将原本 4-5 次独立 chrome.storage.local.get IPC 合并为 1 次往返，同时保留各分支原有竞态防护。
+  // ---- 常用书签统计（本地打开次数与最近使用时间，用于新标签页搜索排序）----
+  const BOOKMARK_USAGE_KEY = C.STORAGE_KEYS?.BOOKMARK_USAGE || 'bmBookmarkUsage';
+  const USAGE_MAX_ENTRIES = C.LIMITS?.USAGE_MAX_ENTRIES || 2000;
+  let usageCache = null;
+  let usageStale = false;
+  let usageLoading = null;
+  let usageMutationQueue = Promise.resolve();
+
+  function queueUsageMutation(task) {
+    const result = usageMutationQueue.then(task, task);
+    usageMutationQueue = result.catch(() => {});
+    return result;
+  }
+
+  function normalizeUsageEntry(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const count = Number(raw.count);
+    const lastUsed = Number(raw.lastUsed);
+    const safeCount = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+    const safeLastUsed = Number.isFinite(lastUsed) && lastUsed > 0 ? Math.floor(lastUsed) : 0;
+    if (!safeCount && !safeLastUsed) return null;
+    return { count: safeCount, lastUsed: safeLastUsed };
+  }
+
+  function normalizeUsageMap(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    for (const [k, v] of Object.entries(raw)) {
+      const key = String(k || '')
+        .trim()
+        .toLowerCase();
+      if (!key) continue;
+      const entry = normalizeUsageEntry(v);
+      if (entry) out[key] = entry;
+    }
+    return out;
+  }
+
+  function pruneUsageMap(map) {
+    const entries = Object.entries(map);
+    if (entries.length <= USAGE_MAX_ENTRIES) return map;
+    entries.sort((a, b) => {
+      const lastDiff = (b[1].lastUsed || 0) - (a[1].lastUsed || 0);
+      if (lastDiff !== 0) return lastDiff;
+      return (b[1].count || 0) - (a[1].count || 0);
+    });
+    const pruned = {};
+    for (let i = 0; i < USAGE_MAX_ENTRIES; i++) {
+      pruned[entries[i][0]] = entries[i][1];
+    }
+    return pruned;
+  }
+
+  function getBookmarkUsageKey(itemOrUrl, fallbackId) {
+    if (itemOrUrl && typeof itemOrUrl === 'object') {
+      const rawKey = String(itemOrUrl.key || '')
+        .trim()
+        .toLowerCase();
+      if (rawKey) return rawKey;
+      const derived = itemOrUrl.url ? urlKey(itemOrUrl.url) : '';
+      if (derived) return derived;
+      if (itemOrUrl.id != null && String(itemOrUrl.id).trim()) {
+        return 'id:' + String(itemOrUrl.id).trim().toLowerCase();
+      }
+    } else if (typeof itemOrUrl === 'string' && itemOrUrl.trim()) {
+      const derived = urlKey(itemOrUrl);
+      if (derived) return derived;
+    }
+    if (fallbackId != null && String(fallbackId).trim()) {
+      return 'id:' + String(fallbackId).trim().toLowerCase();
+    }
+    return '';
+  }
+
+  async function loadBookmarkUsage() {
+    if (usageCache && !usageStale) return usageCache;
+    if (usageLoading) return usageLoading;
+    const task = (async () => {
+      try {
+        const record = await chrome.storage.local.get(BOOKMARK_USAGE_KEY);
+        usageCache = normalizeUsageMap(record && record[BOOKMARK_USAGE_KEY]);
+        usageStale = false;
+        return usageCache;
+      } catch (e) {
+        return usageCache || {};
+      }
+    })();
+    usageLoading = task;
+    try {
+      return await task;
+    } finally {
+      if (usageLoading === task) usageLoading = null;
+    }
+  }
+
+  function invalidateBookmarkUsage() {
+    usageStale = true;
+  }
+
+  function getBookmarkUsage(itemOrUrl, fallbackId) {
+    if (!usageCache) return { count: 0, lastUsed: 0 };
+    const key = getBookmarkUsageKey(itemOrUrl, fallbackId);
+    if (key && usageCache[key]) return usageCache[key];
+    // 兼容仅有 id 兜底记录的历史情况
+    const idFallback =
+      itemOrUrl && typeof itemOrUrl === 'object' && itemOrUrl.id != null
+        ? 'id:' + String(itemOrUrl.id).trim().toLowerCase()
+        : fallbackId != null
+          ? 'id:' + String(fallbackId).trim().toLowerCase()
+          : '';
+    if (idFallback && usageCache[idFallback]) return usageCache[idFallback];
+    return { count: 0, lastUsed: 0 };
+  }
+
+  function recordBookmarkUsage(itemOrUrl, fallbackId, timestamp) {
+    const key = getBookmarkUsageKey(itemOrUrl, fallbackId);
+    if (!key) return Promise.resolve(null);
+    const now = typeof timestamp === 'number' && timestamp > 0 ? Math.floor(timestamp) : Date.now();
+    // 乐观更新内存缓存（新建对象避免与已持久化快照共享引用），确保当前页下一次搜索立刻生效
+    if (usageCache) {
+      const prev = usageCache[key] || { count: 0, lastUsed: 0 };
+      usageCache = {
+        ...usageCache,
+        [key]: {
+          count: (prev.count || 0) + 1,
+          lastUsed: Math.max(prev.lastUsed || 0, now)
+        }
+      };
+    }
+    return queueUsageMutation(async () => {
+      let current = {};
+      try {
+        const record = await chrome.storage.local.get(BOOKMARK_USAGE_KEY);
+        current = normalizeUsageMap(record && record[BOOKMARK_USAGE_KEY]);
+      } catch (e) {
+        current = usageCache ? normalizeUsageMap(usageCache) : {};
+      }
+      const prev = current[key] || { count: 0, lastUsed: 0 };
+      const nextEntry = {
+        count: (prev.count || 0) + 1,
+        lastUsed: Math.max(prev.lastUsed || 0, now)
+      };
+      current[key] = nextEntry;
+      const pruned = pruneUsageMap(current);
+      usageCache = normalizeUsageMap(pruned);
+      usageStale = false;
+      try {
+        await chrome.storage.local.set({ [BOOKMARK_USAGE_KEY]: pruned });
+      } catch (e) {
+        /* 落盘失败不影响当前跳转 */
+      }
+      return nextEntry;
+    });
+  }
+
+  // 单次批量预热分析所需配置（tags / fixedTags / tagRules / domainGroups / hiddenIds / bookmarkUsage），
+  // 将原本 4-6 次独立 chrome.storage.local.get IPC 合并为 1 次往返，同时保留各分支原有竞态防护。
   async function preloadAnalysisConfig() {
     const needTags = !tagsCache;
     const needFixedTags = !fixedTagsCache;
     const needTagRules = !tagRulesCache;
     const needHidden = (!hiddenCache || hiddenStale) && !hiddenLoading;
+    const needUsage = (!usageCache || usageStale) && !usageLoading;
     const keys = [];
     if (needTags) keys.push(TAGS_KEY);
     if (needFixedTags) keys.push(FIXED_TAGS_KEY);
@@ -1356,6 +1512,9 @@
     }
     if (needHidden) {
       keys.push(HIDDEN_KEY, HIDDEN_URLS_KEY);
+    }
+    if (needUsage) {
+      keys.push(BOOKMARK_USAGE_KEY);
     }
     if (keys.length) {
       const hiddenEpoch = hiddenStaleEpoch;
@@ -1379,19 +1538,24 @@
             hiddenUrlCache = new Set(normalizeHiddenUrlList(record[HIDDEN_URLS_KEY]));
             hiddenStale = hiddenStaleEpoch !== hiddenEpoch;
           }
+          if (needUsage && !usageLoading) {
+            usageCache = normalizeUsageMap(record[BOOKMARK_USAGE_KEY]);
+            usageStale = false;
+          }
         }
       } catch (e) {
         /* 单次预热失败时交由下方的独立加载器按原有重试/兜底路径补齐 */
       }
     }
-    const [domainGroups, tags, fixedTags, tagRules, hiddenIds] = await Promise.all([
+    const [domainGroups, tags, fixedTags, tagRules, hiddenIds, bookmarkUsage] = await Promise.all([
       loadDomainGroups().catch(() => ({})),
       loadTags().catch(() => ({})),
       loadFixedTags().catch(() => [...DEFAULT_FIXED_TAGS, FALLBACK_TAG]),
       loadTagRules().catch(() => normalizeTagRules()),
-      loadHiddenIds().catch(() => hiddenCache || new Set())
+      loadHiddenIds().catch(() => hiddenCache || new Set()),
+      loadBookmarkUsage().catch(() => usageCache || {})
     ]);
-    return { domainGroups, tags, fixedTags, tagRules, hiddenIds };
+    return { domainGroups, tags, fixedTags, tagRules, hiddenIds, bookmarkUsage };
   }
 
   // 标记缓存落后，下次读取时重读。坚持不清空，避免出现「全部可见」的空窗。
@@ -4988,6 +5152,12 @@
     upgradeDefaultFixedTags,
     loadHiddenIds,
     loadHiddenUrls,
+    BOOKMARK_USAGE_KEY,
+    loadBookmarkUsage,
+    invalidateBookmarkUsage,
+    getBookmarkUsage,
+    getBookmarkUsageKey,
+    recordBookmarkUsage,
     preloadAnalysisConfig,
     ensureHiddenUrls,
     invalidateHiddenIds,

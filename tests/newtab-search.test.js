@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { loadLib } from './helpers/load-lib.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const newtabSource = readFileSync(join(__dirname, '..', 'js', 'newtab.js'), 'utf-8').replace(
@@ -486,5 +487,146 @@ describe('新标签页搜索', () => {
 
     search = '普通';
     expect(filtered().map(it => it.id)).toEqual(['bare-2']);
+  });
+
+  it('搜索结果常用书签排前面（使用次数 → 最近使用/Chrome 原生 dateLastUsed → 添加时间），非搜索浏览保持按添加时间降序', () => {
+    const DATA = {
+      items: [
+        {
+          id: 'newest-unused',
+          title: 'GitHub 新收藏',
+          url: 'https://github.com/new',
+          host: 'github.com',
+          tags: ['开发'],
+          dateAdded: 5000,
+          useCount: 0,
+          lastUsed: 0
+        },
+        {
+          id: 'most-used',
+          title: 'GitHub 主页',
+          url: 'https://github.com/',
+          host: 'github.com',
+          tags: ['开发'],
+          dateAdded: 1000,
+          useCount: 8,
+          lastUsed: 10000
+        },
+        {
+          id: 'often-used-recent',
+          title: 'GitHub Issues',
+          url: 'https://github.com/issues',
+          host: 'github.com',
+          tags: ['开发'],
+          dateAdded: 2000,
+          useCount: 3,
+          lastUsed: 30000
+        },
+        {
+          id: 'often-used-older',
+          title: 'GitHub PRs',
+          url: 'https://github.com/pulls',
+          host: 'github.com',
+          tags: ['开发'],
+          dateAdded: 4000,
+          useCount: 3,
+          lastUsed: 20000
+        },
+        {
+          id: 'native-used',
+          title: 'GitHub Gist',
+          url: 'https://gist.github.com/',
+          host: 'gist.github.com',
+          tags: ['开发'],
+          dateAdded: 1500,
+          useCount: 0,
+          dateLastUsed: 25000
+        }
+      ]
+    };
+    let activeTag = '';
+    let search = '';
+    const filtered = eval(`(${getFunctionSource('filtered')})`);
+
+    // 默认未搜索时仍按最近添加时间降序
+    expect(filtered().map(it => it.id)).toEqual([
+      'newest-unused',
+      'often-used-older',
+      'often-used-recent',
+      'native-used',
+      'most-used'
+    ]);
+
+    // 输入关键词后，常用书签优先排在前面
+    search = 'github';
+    expect(filtered().map(it => it.id)).toEqual([
+      'most-used',
+      'often-used-recent',
+      'often-used-older',
+      'native-used',
+      'newest-unused'
+    ]);
+
+    // 按 #标签 搜索时同样优先展示常用书签
+    search = '#开发';
+    expect(filtered().map(it => it.id)).toEqual([
+      'most-used',
+      'often-used-recent',
+      'often-used-older',
+      'native-used',
+      'newest-unused'
+    ]);
+  });
+
+  it('书签使用统计按归一化 URL 累计次数并持久化', async () => {
+    const store = {};
+    vi.stubGlobal('chrome', {
+      storage: {
+        local: {
+          get: async keys => {
+            if (typeof keys === 'string') return { [keys]: store[keys] };
+            if (Array.isArray(keys)) {
+              const out = {};
+              for (const k of keys) out[k] = store[k];
+              return out;
+            }
+            return { ...store };
+          },
+          set: async obj => {
+            Object.assign(store, obj);
+          }
+        }
+      }
+    });
+    try {
+      const BM = loadLib();
+      BM.invalidateBookmarkUsage();
+      await BM.loadBookmarkUsage();
+
+      await BM.recordBookmarkUsage({ id: '1', url: 'https://www.GitHub.com/repo/' }, '1', 1000);
+      await BM.recordBookmarkUsage({ id: '2', url: 'http://github.com/repo#readme' }, '2', 2000);
+
+      const usage = BM.getBookmarkUsage({ id: '9', url: 'https://github.com/repo' });
+      expect(usage).toEqual({ count: 2, lastUsed: 2000 });
+
+      // 重新从 storage 加载后依然保留
+      BM.invalidateBookmarkUsage();
+      await BM.loadBookmarkUsage();
+      expect(BM.getBookmarkUsage('https://www.github.com/repo/')).toEqual({
+        count: 2,
+        lastUsed: 2000
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('新标签页暴露首条匹配与新标签打开协作接口，并更新提示文案', () => {
+    expect(newtabSource).toContain('window.BMNewtabSearch = {');
+    expect(newtabSource).toContain('getFirstSearchMatch');
+    expect(newtabSource).toContain('openBookmarkInNewTab');
+    expect(newtabSource).toContain("['Enter', '打开首条']");
+    expect(newtabSource).toContain("['Enter×2', '网页搜索']");
+    expect(newtabHtml).toContain('placeholder="搜索书签，回车打开首条，双击回车网页搜索"');
   });
 });

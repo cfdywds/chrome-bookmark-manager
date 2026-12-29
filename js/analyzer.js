@@ -24,7 +24,8 @@
             url: n.url,
             path: path.slice(),
             parentId: n.parentId,
-            dateAdded: n.dateAdded || 0
+            dateAdded: n.dateAdded || 0,
+            dateLastUsed: n.dateLastUsed || 0
           });
         }
         if (n.children) {
@@ -56,7 +57,8 @@
             url: n.url,
             path: path.slice(),
             parentId: n.parentId,
-            dateAdded: n.dateAdded || 0
+            dateAdded: n.dateAdded || 0,
+            dateLastUsed: n.dateLastUsed || 0
           });
           hasBookmark = true;
         }
@@ -260,7 +262,10 @@
                 .catch(() => {}),
           Promise.resolve()
             .then(() => BM.loadHiddenIds())
-            .catch(() => null)
+            .catch(() => null),
+          Promise.resolve()
+            .then(() => BM.loadBookmarkUsage && BM.loadBookmarkUsage())
+            .catch(() => ({}))
         ]);
     const [tree, loadedHiddenResult] = await Promise.all([
       chrome.bookmarks.getTree(),
@@ -411,6 +416,9 @@
             : it.searchTitle + ' ' + it.searchUrl;
         }
         it.hidden = BM.isHidden ? BM.isHidden(it.id, it.key) : false; // 隐藏书签（日常视图排除）
+        const usage = BM.getBookmarkUsage ? BM.getBookmarkUsage(it) : null;
+        it.useCount = (usage && usage.count) || 0;
+        it.lastUsed = Math.max((usage && usage.lastUsed) || 0, it.dateLastUsed || 0);
         itemById.set(it.id, it);
         const sameUrlItems = itemsByUrl.get(it.url);
         if (sameUrlItems) sameUrlItems.push(it);
