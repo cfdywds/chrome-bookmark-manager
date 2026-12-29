@@ -20,7 +20,7 @@ const (
 )
 
 // HelperVersion 可在 CI 构建时通过 -ldflags "-X main.HelperVersion=..." 注入
-var HelperVersion = "1.1.2"
+var HelperVersion = "1.1.3"
 
 type nativeRequest struct {
 	ID      string          `json:"id"`
