@@ -1,10 +1,14 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import { loadLib } from './helpers/load-lib.js';
 
 describe('书签健康体检医生 (Health Doctor) · 高置信防误杀体系', () => {
   let BM;
 
-  beforeEach(async () => {
-    vi.resetModules();
+  beforeAll(() => {
+    BM = loadLib();
+  });
+
+  beforeEach(() => {
     globalThis.chrome = {
       storage: {
         local: {
@@ -13,8 +17,7 @@ describe('书签健康体检医生 (Health Doctor) · 高置信防误杀体系',
         }
       }
     };
-    await import('../js/lib.js');
-    BM = globalThis.BM;
+    if (BM.invalidateHealthIgnoredUrls) BM.invalidateHealthIgnoredUrls();
   });
 
   it('确诊死链：仅 404 与 410 被判定为 dead', async () => {
@@ -143,5 +146,167 @@ describe('书签健康体检医生 (Health Doctor) · 高置信防误杀体系',
     expect(results.suspicious[0].id).toBe('3');
     expect(results.ok.length).toBe(1);
     expect(results.ok[0].id).toBe('1');
+  });
+
+  it('直接发送带登录态与网页 Accept 头的 GET 请求并立刻取消响应体，彻底告别 HEAD/Range 假 404', async () => {
+    const cancelMock = vi.fn().mockResolvedValue(undefined);
+    globalThis.fetch = vi.fn().mockImplementation((url, init) => {
+      // 模拟飞书/网关：HEAD 返回 404，GET 返回 200
+      if (init && init.method === 'HEAD') {
+        return Promise.resolve({ status: 404, headers: new Headers() });
+      }
+      return Promise.resolve({
+        status: 200,
+        url,
+        headers: new Headers(),
+        body: { cancel: cancelMock }
+      });
+    });
+
+    const res = await BM.checkUrlHealth(
+      'https://waytoagi.feishu.cn/wiki/Q5ddwxfkMiVUZBkQXN7cgXf4nOb'
+    );
+    expect(res.status).toBe('ok');
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    const [, init] = globalThis.fetch.mock.calls[0];
+    expect(init.method).toBe('GET');
+    expect(init.credentials).toBe('include');
+    expect(init.headers.Accept).toContain('text/html');
+    expect(init.headers.Range).toBeUndefined();
+    expect(cancelMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('防误杀漏斗：飞书文档、云控制台、企业内网地址返回 404 时保护为 suspicious 而非 dead', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      status: 404,
+      headers: new Headers()
+    });
+
+    const feishu = await BM.checkUrlHealth(
+      'https://waytoagi.feishu.cn/wiki/Q5ddwxfkMiVUZBkQXN7cgXf4nOb'
+    );
+    expect(feishu.status).toBe('suspicious');
+    expect(feishu.isAuthProtected).toBe(true);
+
+    const consoleRes = await BM.checkUrlHealth('https://console.volcengine.com/ai/ability/detail/2');
+    expect(consoleRes.status).toBe('suspicious');
+    expect(consoleRes.isAuthProtected).toBe(true);
+
+    const spaLogin = await BM.checkUrlHealth('https://eaichat.ctyun.cn/chat/#/login');
+    expect(spaLogin.status).toBe('suspicious');
+    expect(spaLogin.isAuthProtected).toBe(true);
+
+    const intranetIp = await BM.checkUrlHealth('http://10.10.2.88:8080/app/dashboard');
+    expect(intranetIp.status).toBe('suspicious');
+    expect(intranetIp.isPrivateNetwork).toBe(true);
+    expect(intranetIp.category).toBe('intranet');
+
+    const intranetShortHost = await BM.checkUrlHealth('http://gitlab/team/repo');
+    expect(intranetShortHost.status).toBe('suspicious');
+    expect(intranetShortHost.isPrivateNetwork).toBe(true);
+
+    const intranetCorp = await BM.checkUrlHealth('https://portal.demo.corp/docs');
+    expect(intranetCorp.status).toBe('suspicious');
+    expect(intranetCorp.isPrivateNetwork).toBe(true);
+  });
+
+  it('防误杀漏斗：重定向到登录页后 404、WAF 拦截 404、以及 429 限流均不判为 dead', async () => {
+    // 1) 重定向到登录页后返回 404
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      status: 404,
+      url: 'https://accounts.example.com/login?next=/doc',
+      headers: new Headers()
+    });
+    const authRedir = await BM.checkUrlHealth('https://app.example.com/doc');
+    expect(authRedir.status).toBe('suspicious');
+    expect(authRedir.category).toBe('auth');
+
+    // 2) 302 直接跳转登录页视为站点正常
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      status: 302,
+      headers: new Headers({ location: 'https://accounts.example.com/signin' })
+    });
+    const okLoginRedir = await BM.checkUrlHealth('https://app.example.com/doc');
+    expect(okLoginRedir.status).toBe('ok');
+
+    // 3) WAF 拦截头返回 404
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      status: 404,
+      headers: new Headers({ 'cf-mitigated': 'challenge' })
+    });
+    const wafRes = await BM.checkUrlHealth('https://example.com/protected');
+    expect(wafRes.status).toBe('suspicious');
+    expect(wafRes.category).toBe('waf');
+
+    // 4) 429 限流
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      status: 429,
+      headers: new Headers()
+    });
+    const rateRes = await BM.checkUrlHealth('https://example.com/api');
+    expect(rateRes.status).toBe('suspicious');
+    expect(rateRes.category).toBe('rate_limit');
+  });
+
+  it('CORS 凭据回退：无凭据简单 GET 返回 404 时因未携带登录态保守归为 suspicious', async () => {
+    globalThis.fetch = vi.fn().mockImplementation((url, init) => {
+      if (init && init.credentials === 'include') {
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return Promise.resolve({ status: 404, headers: new Headers() });
+    });
+
+    const res = await BM.checkUrlHealth('https://example.com/private-page');
+    expect(res.status).toBe('suspicious');
+    expect(res.isAuthProtected).toBe(true);
+  });
+
+  it('批量体检支持同域名并发限流、忽略白名单持久化与中途取消', async () => {
+    const store = {};
+    globalThis.chrome.storage.local.get = vi.fn(async key => ({ [key]: store[key] }));
+    globalThis.chrome.storage.local.set = vi.fn(async obj => {
+      Object.assign(store, obj);
+    });
+    BM.invalidateHealthIgnoredUrls();
+    await BM.addHealthIgnoredUrl('https://www.example.com/ignore-me/');
+    const ignoredSet = await BM.loadHealthIgnoredUrls();
+
+    let inFlightSameHost = 0;
+    let maxSameHost = 0;
+    globalThis.fetch = vi.fn().mockImplementation(async url => {
+      if (url.includes('same.example.com')) {
+        inFlightSameHost++;
+        maxSameHost = Math.max(maxSameHost, inFlightSameHost);
+        await new Promise(r => setTimeout(r, 15));
+        inFlightSameHost--;
+      }
+      return { status: 200, headers: new Headers() };
+    });
+
+    const items = [
+      { id: 'ig', title: '已忽略', url: 'http://example.com/ignore-me' },
+      { id: 's1', title: '同域1', url: 'https://same.example.com/1' },
+      { id: 's2', title: '同域2', url: 'https://same.example.com/2' },
+      { id: 's3', title: '同域3', url: 'https://same.example.com/3' },
+      { id: 's4', title: '同域4', url: 'https://same.example.com/4' }
+    ];
+
+    const res = await BM.checkBookmarksHealth(items, {
+      concurrency: 6,
+      perHostConcurrency: 2,
+      ignoredUrls: ignoredSet
+    });
+
+    expect(res.ignored.map(x => x.id)).toEqual(['ig']);
+    expect(res.ok.length).toBe(4);
+    expect(maxSameHost).toBeLessThanOrEqual(2);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(4);
+
+    // 验证 AbortController 中途取消
+    const ac = new AbortController();
+    ac.abort();
+    const abortedRes = await BM.checkBookmarksHealth(items.slice(1), { signal: ac.signal });
+    expect(abortedRes.aborted).toBe(true);
+    expect(abortedRes.ok.length).toBe(0);
   });
 });

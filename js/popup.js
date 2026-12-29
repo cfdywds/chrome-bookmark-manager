@@ -1920,6 +1920,7 @@ let healthResults = null;
 let healthRunning = false;
 let healthProgress = { current: 0, total: 0 };
 let healthSuspiciousLimit = 40;
+let healthAbortController = null;
 
 async function ensureHealthProbePermission() {
   if (
@@ -1938,7 +1939,7 @@ async function ensureHealthProbePermission() {
   const choice = await confirmDialog({
     title: '启用精准死链体检？',
     message:
-      '授予扩展访问网站状态的权限后，体检可直接读取跨域 HTTP 404 / 410 状态码；<br>若暂不授权，仍可做连通性探测（受同源保护站点无法判断 404）。',
+      '授予扩展访问网站状态的权限后，体检将以真实 GET 请求复用当前网络与登录态探测 HTTP 状态码，并自动保护内网与飞书等协作文档免误杀；<br>若暂不授权，仍可做连通性探测（受同源保护站点无法判断 404）。',
     confirmText: '授权并精准体检',
     thirdText: '仅连通性体检',
     danger: false
@@ -1957,19 +1958,31 @@ async function ensureHealthProbePermission() {
   return false;
 }
 
+function stopHealthCheck() {
+  if (healthAbortController) {
+    healthAbortController.abort();
+  }
+}
+
 async function startHealthCheck() {
   if (healthRunning || !DATA || !DATA.items) return;
   const perm = await ensureHealthProbePermission();
   if (perm === null) return;
   const probeItems = DATA.items.filter(it => !it.hidden);
+  const ignoredUrls = BM.loadHealthIgnoredUrls ? await BM.loadHealthIgnoredUrls() : new Set();
   healthRunning = true;
+  healthSuspiciousLimit = 40;
   healthProgress = { current: 0, total: probeItems.length };
+  healthAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
   renderCleanBody();
 
   try {
     healthResults = await BM.checkBookmarksHealth(probeItems, {
       concurrency: 6,
-      timeoutMs: 6000,
+      perHostConcurrency: 2,
+      timeoutMs: 8000,
+      ignoredUrls,
+      signal: healthAbortController ? healthAbortController.signal : undefined,
       onProgress: (current, total) => {
         healthProgress = { current, total };
         const pLabel = $('#healthProgressLabel');
@@ -1978,12 +1991,16 @@ async function startHealthCheck() {
         if (pBar) pBar.style.width = Math.round((current / total) * 100) + '%';
       }
     });
+    if (healthResults && healthResults.aborted) {
+      toast('已中止体检，已保留当前已扫描结果', 'info');
+    }
   } catch (err) {
     if (typeof UI !== 'undefined' && UI.toast) {
       UI.toast('体检遇到错误：' + (err.message || err), 'danger');
     }
   } finally {
     healthRunning = false;
+    healthAbortController = null;
     renderClean();
   }
 }
@@ -1993,7 +2010,7 @@ async function bulkCleanDead() {
   const ids = healthResults.dead.map(it => it.id);
   const ok = await confirmDialog({
     title: '清理确诊失效书签？',
-    message: `共 <b>${ids.length}</b> 个确诊为 404/410 的失效书签，将移入 30 天回收站。`,
+    message: `共 <b>${ids.length}</b> 个高置信确诊为 404/410 的失效书签，将移入 30 天回收站。`,
     confirmText: '移入回收站'
   });
   if (!ok) return;
@@ -2012,6 +2029,102 @@ async function bulkCleanDead() {
   }
 }
 
+async function recheckHealthItem(btn, id, type) {
+  if (!id || !healthResults) return;
+  const listKey = type === 'dead' ? 'dead' : 'suspicious';
+  const sourceList = Array.isArray(healthResults[listKey]) ? healthResults[listKey] : [];
+  const target = sourceList.find(x => String(x.id) === String(id));
+  if (!target) return;
+  const oldText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '检测中…';
+  try {
+    const fresh = await BM.checkUrlHealth(target.url, { timeoutMs: 8000 });
+    const nextItem = { ...target, ...fresh };
+    healthResults.dead = (healthResults.dead || []).filter(x => String(x.id) !== String(id));
+    healthResults.suspicious = (healthResults.suspicious || []).filter(
+      x => String(x.id) !== String(id)
+    );
+    if (fresh.status === 'dead') {
+      healthResults.dead.unshift(nextItem);
+      toast(`复测仍返回 ${fresh.code || 404}：${fresh.reason || '页面不存在'}`, 'warn');
+    } else if (fresh.status === 'suspicious') {
+      healthResults.suspicious.unshift(nextItem);
+      toast(`复测仍需确认：${fresh.reason || '网络受限'}`, 'info');
+    } else {
+      healthResults.ok = healthResults.ok || [];
+      healthResults.ok.push(nextItem);
+      toast('复测可正常访问 ✓', 'ok');
+    }
+    renderClean();
+  } catch (err) {
+    toast('重测失败：' + (err.message || err), 'danger');
+    btn.disabled = false;
+    btn.textContent = oldText;
+  }
+}
+
+async function ignoreHealthItem(id, type) {
+  if (!id || !healthResults) return;
+  const listKey = type === 'dead' ? 'dead' : 'suspicious';
+  const sourceList = Array.isArray(healthResults[listKey]) ? healthResults[listKey] : [];
+  const target = sourceList.find(x => String(x.id) === String(id));
+  if (!target) return;
+  if (BM.addHealthIgnoredUrl) await BM.addHealthIgnoredUrl(target);
+  healthResults[listKey] = sourceList.filter(x => String(x.id) !== String(id));
+  healthResults.ignored = healthResults.ignored || [];
+  healthResults.ignored.push({ ...target, status: 'ignored', reason: '已标记忽略' });
+  renderClean();
+  toast('已加入体检白名单，后续体检将自动忽略', 'ok', {
+    label: '撤销',
+    onClick: async () => {
+      if (BM.removeHealthIgnoredUrl) await BM.removeHealthIgnoredUrl(target);
+      if (healthResults) {
+        healthResults.ignored = (healthResults.ignored || []).filter(
+          x => String(x.id) !== String(id)
+        );
+        healthResults[listKey] = [target, ...(healthResults[listKey] || [])];
+        if (currentTab === 'overview' && overviewDetail === 'clean') renderClean();
+      }
+    }
+  });
+}
+
+async function clearHealthIgnoredList() {
+  const ok = await confirmDialog({
+    title: '清空体检忽略白名单？',
+    message: '清空后，之前标记忽略的书签会在下次健康体检时重新纳入检测。',
+    confirmText: '确认清空',
+    danger: false
+  });
+  if (!ok) return;
+  if (BM.clearHealthIgnoredUrls) await BM.clearHealthIgnoredUrls();
+  if (healthResults) healthResults.ignored = [];
+  renderClean();
+  toast('已清空体检忽略白名单 ✓', 'ok');
+}
+
+function healthSuspiciousBadgesHtml(item) {
+  const badges = [];
+  if (item.isPrivateNetwork || item.category === 'intranet') {
+    badges.push('<span class="tag info" style="margin-left: 4px;">内网</span>');
+  }
+  if (item.isAuthProtected || item.category === 'auth') {
+    badges.push('<span class="tag warn" style="margin-left: 4px;">需登录/受保护</span>');
+  } else if (item.category === 'waf') {
+    badges.push('<span class="tag warn" style="margin-left: 4px;">反爬拦截</span>');
+  } else if (item.category === 'rate_limit') {
+    badges.push('<span class="tag warn" style="margin-left: 4px;">限流</span>');
+  }
+  if (item.isProxyDomain) {
+    badges.push('<span class="tag info" style="margin-left: 4px;">疑似外网</span>');
+  }
+  if (item.code && item.code >= 400) {
+    badges.push(`<span class="tag" style="margin-left: 4px;">HTTP ${item.code}</span>`);
+  }
+  return badges.join('');
+}
+
 function renderHealth(container) {
   const c = container || content();
   if (healthRunning) {
@@ -2024,8 +2137,10 @@ function renderHealth(container) {
         <div class="progress-track" style="height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin: 12px auto; max-width: 280px;">
           <div id="healthProgressBar" style="width: ${percent}%; height: 100%; background: var(--primary); transition: width 0.2s;"></div>
         </div>
-        <div style="font-size: var(--fs-meta); color: var(--muted);">并发安全探测中，严格高置信判定，请稍候…</div>
+        <div style="font-size: var(--fs-meta); color: var(--muted); margin-bottom: 12px;">同域限流安全 GET 探测中，自动保护内网与登录态站点…</div>
+        <button class="btn small ghost" id="btnStopHealth">中止体检</button>
       </div>`;
+    $('#btnStopHealth')?.addEventListener('click', stopHealthCheck);
     return;
   }
 
@@ -2034,8 +2149,8 @@ function renderHealth(container) {
       <div class="empty-state" style="padding: 32px 16px;">
         <span class="emoji">${ICON('sparkles')}</span>
         <div class="title">书签健康度体检</div>
-        <div class="desc" style="max-width: 280px; margin: 8px auto 16px; font-size: var(--fs-meta); color: var(--muted); line-height: 1.5;">
-          一键探测书签有效性。严格遵循高置信防误杀原则：仅 404/410 判定为死链，网络超时或断连将自动隔离保护，绝不误删。
+        <div class="desc" style="max-width: 300px; margin: 8px auto 16px; font-size: var(--fs-meta); color: var(--muted); line-height: 1.5;">
+          使用真实 GET 请求按域名限流探测，严格高置信防误杀：内网服务、飞书等协作文档、登录态跳转与网络超时将自动隔离保护，绝不误判为死链。
         </div>
         <button class="btn primary" id="btnStartHealth">${ICON_SM('sparkles')} 开始健康体检</button>
       </div>`;
@@ -2045,12 +2160,17 @@ function renderHealth(container) {
 
   const dead = healthResults.dead || [];
   const suspicious = healthResults.suspicious || [];
-  const opaqueCount = (healthResults.ok || []).filter(item => item && item.opaque).length;
+  const okList = healthResults.ok || [];
+  const ignoredList = healthResults.ignored || [];
+  const opaqueCount = okList.filter(item => item && item.opaque).length;
 
   let html = `
     <div class="section-toolbar">
-      <span class="sec-title">体检完成</span>
-      <button class="btn small ghost" id="btnRestartHealth">${ICON_SM('refresh')} 重新体检</button>
+      <span class="sec-title">${healthResults.aborted ? '体检已中止' : '体检完成'} · 正常 ${okList.length} · 失效 ${dead.length} · 需确认 ${suspicious.length}</span>
+      <div style="display:flex; gap:6px; align-items:center;">
+        ${ignoredList.length ? `<button class="btn small ghost" data-action="clear-health-ignored" data-tip="清空后下次体检将重新检测已忽略的网址">已忽略 ${ignoredList.length}（清空）</button>` : ''}
+        <button class="btn small ghost" id="btnRestartHealth">${ICON_SM('refresh')} 重新体检</button>
+      </div>
     </div>`;
   if (opaqueCount) {
     html += `<div style="font-size: var(--fs-meta); color: var(--muted); padding: 6px 10px; margin-bottom: 10px; background: var(--surface-sub); border-radius: var(--radius-sm);">提示：有 ${opaqueCount} 个站点因未授全站权限受同源保护，仅验证网络连通（未校验 404），可点击「重新体检」授权精准探测。</div>`;
@@ -2064,7 +2184,7 @@ function renderHealth(container) {
         ${dead.length ? '<button class="btn small danger" id="btnBulkCleanDead">一键移入回收站</button>' : ''}
       </div>`;
   if (!dead.length) {
-    html += `<div style="font-size: var(--fs-meta); color: var(--muted); padding: 8px 12px;">没有确诊失效的书签，非常健康 ✓</div>`;
+    html += `<div style="font-size: var(--fs-meta); color: var(--muted); padding: 8px 12px;">没有高置信确诊失效的书签，非常健康 ✓</div>`;
   } else {
     dead.forEach(item => {
       const openHref = BM.isHttpUrl(item.url)
@@ -2078,6 +2198,8 @@ function renderHealth(container) {
           </div>
           <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
             <a class="btn small ghost" href="${openHref}" target="_blank" rel="noopener">打开</a>
+            <button class="btn small ghost" data-action="recheckhealth" data-id="${item.id}" data-type="dead" data-tip="按当前网络重新检测该书签">重测</button>
+            <button class="btn small ghost" data-action="ignorehealth" data-id="${item.id}" data-type="dead" data-tip="标记为正常，后续体检自动忽略">忽略</button>
             <button class="btn small danger" data-action="delhealth" data-id="${item.id}" data-type="dead" data-title="${escapeHtml(item.title)}">删除</button>
           </div>
         </div>`;
@@ -2085,33 +2207,33 @@ function renderHealth(container) {
   }
   html += `</div>`;
 
-  // 2) 需验证 / 疑似需代理（防误杀隔离）
+  // 2) 需人工确认 / 内网 / 登录态受限 / 网络未连通（防误杀隔离）
   html += `
     <div class="health-group" style="margin-bottom: 16px;">
       <div class="group-title" style="padding: 8px 12px; background: var(--warn-soft); border-radius: var(--radius-sm); margin-bottom: 8px;">
-        <span style="color: var(--warn); font-weight: 600;">🟡 网络未连通 / 疑似需 VPN (<span id="healthSuspCount">${suspicious.length}</span>)</span>
+        <span style="color: var(--warn); font-weight: 600;">🟡 需人工确认 / 内网或登录态受限 (<span id="healthSuspCount">${suspicious.length}</span>)</span>
         <div style="font-size: var(--fs-meta); color: var(--muted); margin-top: 4px; font-weight: normal;">
-          以下网址请求超时或连接失败，可能需要网络代理访问或属于内网服务。已自动受保护，确认无法访问后可点击右侧删除。
+          以下网址属于内网服务、需登录的协作文档/控制台、反爬限流或网络超时，已自动隔离免误删。若本机可正常打开可点击「忽略」加入白名单。
         </div>
       </div>`;
   if (suspicious.length) {
     const visibleList = suspicious.slice(0, healthSuspiciousLimit);
     visibleList.forEach(item => {
-      const proxyBadge = item.isProxyDomain
-        ? '<span class="tag info" style="margin-left: 4px;">疑似外网</span>'
-        : '';
+      const badges = healthSuspiciousBadgesHtml(item);
       const openHref = BM.isHttpUrl(item.url)
         ? escapeHtml(BM.normalizeHttpUrl(item.url).href)
         : '#';
       html += `
         <div class="row" data-id="${item.id}">
           <div class="meta">
-            <div class="title">${escapeHtml(item.title)} ${proxyBadge}</div>
+            <div class="title">${escapeHtml(item.title)} ${badges}</div>
             <div class="url">${escapeHtml(item.url)}</div>
             <div class="loc" style="color: var(--muted); font-size: var(--fs-meta);">${escapeHtml(item.reason || '网络未连通')}</div>
           </div>
           <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
             <a class="btn small ghost" href="${openHref}" target="_blank" rel="noopener">打开验证</a>
+            <button class="btn small ghost" data-action="recheckhealth" data-id="${item.id}" data-type="suspicious" data-tip="按当前网络重新检测该书签">重测</button>
+            <button class="btn small ghost" data-action="ignorehealth" data-id="${item.id}" data-type="suspicious" data-tip="标记为正常，后续体检自动忽略">忽略</button>
             <button class="btn small danger" data-action="delhealth" data-id="${item.id}" data-type="suspicious" data-title="${escapeHtml(item.title)}">删除</button>
           </div>
         </div>`;
@@ -2125,7 +2247,7 @@ function renderHealth(container) {
         </div>`;
     }
   } else {
-    html += `<div style="font-size: var(--fs-meta); color: var(--muted); padding: 8px 12px;">所有书签均能顺利连通 ✓</div>`;
+    html += `<div style="font-size: var(--fs-meta); color: var(--muted); padding: 8px 12px;">没有需要人工确认的书签 ✓</div>`;
   }
   html += `</div>`;
 
@@ -3596,6 +3718,12 @@ async function init() {
               row.style.pointerEvents = '';
             }
           });
+      } else if (action === 'recheckhealth') {
+        void recheckHealthItem(btn, btn.dataset.id, btn.dataset.type);
+      } else if (action === 'ignorehealth') {
+        void ignoreHealthItem(btn.dataset.id, btn.dataset.type);
+      } else if (action === 'clear-health-ignored') {
+        void clearHealthIgnoredList();
       } else if (action === 'more-suspicious') {
         healthSuspiciousLimit += 50;
         renderClean();

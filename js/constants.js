@@ -4,6 +4,7 @@
 
   const STORAGE_KEYS = Object.freeze({
     TAGS: 'bmTags',
+    HEALTH_IGNORED_URLS: 'bmHealthIgnoredUrls',
     HIDDEN_IDS: 'bmHiddenIds',
     HIDDEN_URLS: 'bmHiddenUrls',
     FIXED_TAGS: 'bmFixedTags',

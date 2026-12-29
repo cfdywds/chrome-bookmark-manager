@@ -3312,6 +3312,121 @@
     'docker.com'
   ];
 
+  const KNOWN_AUTH_PROTECTED_DOMAINS = [
+    'feishu.cn',
+    'larksuite.com',
+    'larkoffice.com',
+    'dingtalk.com',
+    'yuque.com',
+    'docs.qq.com',
+    'work.weixin.qq.com',
+    'kdocs.cn',
+    'wps.cn',
+    'notion.so',
+    'notion.site',
+    'atlassian.net',
+    'linear.app',
+    'figma.com',
+    'miro.com',
+    'airtable.com',
+    'trello.com',
+    'replit.com',
+    'replit.app'
+  ];
+
+  const AUTH_PROTECTED_SUBDOMAIN_RE =
+    /^(console|admin|portal|dashboard|workbench|manage|oa|erp|sso|idp|gitlab|jira|wiki|confluence|jenkins|harbor|kibana|grafana|prometheus|argo|nacos|apollo|zentao|tapd)\./i;
+
+  const AUTH_REDIRECT_HOST_RE = /^(accounts?|login|signin|sso|auth|passport|oauth|id)\./i;
+  const AUTH_REDIRECT_PATH_RE =
+    /\/(login|signin|sign-in|sso|oauth\d?|passport|auth|authorize|captcha|verify|challenge|waf)(?:\/|$|\?)/i;
+
+  const WAF_BLOCK_HEADERS = [
+    'cf-mitigated',
+    'x-waf-event',
+    'x-denied-reason',
+    'x-blocked-by',
+    'x-amzn-errortype',
+    'x-sucuri-block'
+  ];
+
+  const HEALTH_IGNORED_URLS_KEY = C.STORAGE_KEYS?.HEALTH_IGNORED_URLS || 'bmHealthIgnoredUrls';
+  let healthIgnoredCache = null;
+
+  function normalizeHealthIgnoredKey(urlOrItem) {
+    if (!urlOrItem) return '';
+    if (typeof urlOrItem === 'object') {
+      if (urlOrItem.key) return String(urlOrItem.key).trim().toLowerCase();
+      if (urlOrItem.url) return urlKey(urlOrItem.url);
+      return '';
+    }
+    return urlKey(String(urlOrItem));
+  }
+
+  async function loadHealthIgnoredUrls() {
+    if (healthIgnoredCache) return healthIgnoredCache;
+    try {
+      const record = await chrome.storage.local.get(HEALTH_IGNORED_URLS_KEY);
+      const list = Array.isArray(record && record[HEALTH_IGNORED_URLS_KEY])
+        ? record[HEALTH_IGNORED_URLS_KEY]
+        : [];
+      healthIgnoredCache = new Set(
+        list
+          .map(v =>
+            String(v || '')
+              .trim()
+              .toLowerCase()
+          )
+          .filter(Boolean)
+      );
+    } catch (e) {
+      healthIgnoredCache = new Set();
+    }
+    return healthIgnoredCache;
+  }
+
+  function invalidateHealthIgnoredUrls() {
+    healthIgnoredCache = null;
+  }
+
+  async function saveHealthIgnoredUrls(set) {
+    const arr = Array.from(set).filter(Boolean);
+    healthIgnoredCache = new Set(arr);
+    try {
+      await chrome.storage.local.set({ [HEALTH_IGNORED_URLS_KEY]: arr });
+    } catch (e) {
+      /* 持久化失败保留内存状态 */
+    }
+    return healthIgnoredCache;
+  }
+
+  async function addHealthIgnoredUrl(urlOrItem) {
+    const key = normalizeHealthIgnoredKey(urlOrItem);
+    if (!key) return loadHealthIgnoredUrls();
+    const set = new Set(await loadHealthIgnoredUrls());
+    set.add(key);
+    return saveHealthIgnoredUrls(set);
+  }
+
+  async function removeHealthIgnoredUrl(urlOrItem) {
+    const key = normalizeHealthIgnoredKey(urlOrItem);
+    if (!key) return loadHealthIgnoredUrls();
+    const set = new Set(await loadHealthIgnoredUrls());
+    set.delete(key);
+    return saveHealthIgnoredUrls(set);
+  }
+
+  async function clearHealthIgnoredUrls() {
+    return saveHealthIgnoredUrls(new Set());
+  }
+
+  function isHealthIgnoredUrl(urlOrItem, ignoredSet) {
+    const set = ignoredSet || healthIgnoredCache;
+    if (!set || !set.size) return false;
+    const key = normalizeHealthIgnoredKey(urlOrItem);
+    return Boolean(key && set.has(key));
+  }
+
   function isLikelyProxyDomain(url) {
     try {
       const host = new URL(url).hostname.toLowerCase();
@@ -3324,12 +3439,28 @@
   function isPrivateNetworkHost(url) {
     try {
       const parsed = new URL(url);
-      const host = parsed.hostname.toLowerCase();
-      if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
+      const rawHost = parsed.hostname.toLowerCase();
+      const host = rawHost.replace(/^\[|\]$/g, '');
+      if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0')
+        return true;
       if (/^192\.168\./.test(host)) return true;
       if (/^10\./.test(host)) return true;
       if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
-      if (/\.local$/i.test(host) || /\.internal$/i.test(host) || /\.lan$/i.test(host)) return true;
+      // CGNAT / Tailscale / 企业专网地址段与链路本地地址
+      if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true;
+      if (/^169\.254\./.test(host)) return true;
+      // IPv6 本地链路与唯一本地地址 (fc00::/7, fe80::/10)
+      if (/^(fc|fd|fe[89ab])[0-9a-f]*:/i.test(host)) return true;
+      // 常见企业内网/局域网后缀
+      if (
+        /\.(local|internal|lan|corp|intranet|home|home\.arpa|localhost|localdomain|oa|idc)$/i.test(
+          host
+        )
+      ) {
+        return true;
+      }
+      // 无点号的单段主机名（如 http://gitlab/、http://jenkins:8080/）属于局域网/内网服务
+      if (host && !host.includes('.') && !host.includes(':')) return true;
       if (
         /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) &&
         parsed.port &&
@@ -3344,13 +3475,72 @@
     }
   }
 
-  async function checkUrlHealth(url, timeoutMs = 8000) {
+  function isAuthProtectedSite(url) {
+    try {
+      const parsed = new URL(url);
+      const host = parsed.hostname.toLowerCase();
+      if (KNOWN_AUTH_PROTECTED_DOMAINS.some(d => host === d || host.endsWith('.' + d))) {
+        return true;
+      }
+      if (AUTH_PROTECTED_SUBDOMAIN_RE.test(host)) return true;
+      if (/^#\/?(login|signin|auth)\b/i.test(parsed.hash || '')) return true;
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function isAuthRedirectUrl(originalUrl, finalUrl) {
+    if (!finalUrl || finalUrl === originalUrl) return false;
+    try {
+      const orig = new URL(originalUrl);
+      const dest = new URL(finalUrl, orig.href);
+      if (dest.href === orig.href) return false;
+      const destHost = dest.hostname.toLowerCase();
+      const origHost = orig.hostname.toLowerCase();
+      if (destHost !== origHost && AUTH_REDIRECT_HOST_RE.test(destHost)) return true;
+      if (AUTH_REDIRECT_PATH_RE.test(dest.pathname + dest.search)) return true;
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function hasWafOrChallengeHeader(headers) {
+    if (!headers || typeof headers.get !== 'function') return false;
+    for (let i = 0; i < WAF_BLOCK_HEADERS.length; i++) {
+      if (headers.get(WAF_BLOCK_HEADERS[i])) return true;
+    }
+    return false;
+  }
+
+  function cancelResponseBody(res) {
+    try {
+      if (res && res.body && typeof res.body.cancel === 'function') {
+        const task = res.body.cancel();
+        if (task && typeof task.catch === 'function') task.catch(() => {});
+      }
+    } catch (e) {
+      /* 忽略流取消异常 */
+    }
+  }
+
+  async function checkUrlHealth(url, timeoutOrOptions = 8000) {
     if (!url || !/^https?:\/\//i.test(url)) {
       return { status: 'ok', code: 200, reason: '非 HTTP 协议' };
     }
 
+    const opts =
+      typeof timeoutOrOptions === 'object' && timeoutOrOptions !== null
+        ? timeoutOrOptions
+        : { timeoutMs: timeoutOrOptions };
+    const timeoutMs =
+      typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : 8000;
+    const externalSignal = opts.signal;
+
     const isProxy = isLikelyProxyDomain(url);
     const isPrivate = isPrivateNetworkHost(url);
+    const isAuthSite = isAuthProtectedSite(url);
 
     function getFailureReason(isTimeout, defaultMsg) {
       if (isPrivate) {
@@ -3361,11 +3551,22 @@
       }
       return isTimeout
         ? '请求超时（站点响应过慢或网络受限）'
-        : defaultMsg || '连接失败（站点可能已下线）';
+        : defaultMsg || '连接失败（无法连通或网络受限）';
     }
 
     async function fetchStep(init, stepTimeoutMs) {
+      if (externalSignal && externalSignal.aborted) {
+        const err = new Error('Health check aborted');
+        err.isExternalAbort = true;
+        throw err;
+      }
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const onExternalAbort = () => {
+        if (controller) controller.abort();
+      };
+      if (externalSignal && typeof externalSignal.addEventListener === 'function') {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
       const timer = controller ? setTimeout(() => controller.abort(), stepTimeoutMs) : null;
       try {
         return await fetch(url, {
@@ -3373,62 +3574,108 @@
           signal: controller ? controller.signal : undefined
         });
       } catch (err) {
+        const isExternalAbort = Boolean(externalSignal && externalSignal.aborted);
         const isAborted =
-          (controller && controller.signal.aborted) ||
-          (err && (err.name === 'AbortError' || String(err).includes('abort')));
+          !isExternalAbort &&
+          ((controller && controller.signal.aborted) ||
+            (err && (err.name === 'AbortError' || String(err).includes('abort'))));
         const wrapped = new Error((err && err.message) || String(err));
         wrapped.isAborted = isAborted;
+        wrapped.isExternalAbort = isExternalAbort;
         throw wrapped;
       } finally {
         if (timer) clearTimeout(timer);
+        if (externalSignal && typeof externalSignal.removeEventListener === 'function') {
+          externalSignal.removeEventListener('abort', onExternalAbort);
+        }
       }
     }
 
     const perStepTimeout = Math.max(1500, Math.round(timeoutMs));
     try {
       let res;
+      let usedSimpleFallback = false;
       try {
-        res = await fetchStep({ method: 'HEAD' }, perStepTimeout);
-      } catch (headErr) {
-        if (headErr.isAborted) {
+        // 直接使用真实浏览器的 GET 请求（携带登录态与网页 Accept 头，收到响应头立即取消响应体流）：
+        // 彻底规避飞书/云控制台/SPA/内网网关对 HEAD 与 Range: bytes=0-0 返回假 404 的问题。
+        res = await fetchStep(
+          {
+            method: 'GET',
+            credentials: 'include',
+            cache: 'no-cache',
+            headers: {
+              Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+            }
+          },
+          perStepTimeout
+        );
+      } catch (primaryErr) {
+        if (primaryErr.isExternalAbort) {
           return {
-            status: 'suspicious',
+            status: 'aborted',
             code: 0,
-            reason: getFailureReason(true),
-            isProxyDomain: isProxy
+            reason: '体检已中止',
+            isProxyDomain: isProxy,
+            isPrivateNetwork: isPrivate
           };
         }
-        // 若 HEAD 失败或被拒绝，尝试 GET 首字节
+        if (primaryErr.isAborted) {
+          return {
+            status: 'suspicious',
+            category: isPrivate ? 'intranet' : 'timeout',
+            code: 0,
+            reason: getFailureReason(true),
+            isProxyDomain: isProxy,
+            isPrivateNetwork: isPrivate
+          };
+        }
+        // 回退 1：未授全站权限时，部分允许 Access-Control-Allow-Origin: * 的站点会拒绝 credentials: include，
+        // 用简单无凭据 GET 再试一次以获取真实状态码。
         try {
           res = await fetchStep(
             {
               method: 'GET',
-              headers: { Range: 'bytes=0-0' }
+              credentials: 'omit',
+              cache: 'no-cache'
             },
             perStepTimeout
           );
-        } catch (getErr) {
-          if (getErr.isAborted) {
+          usedSimpleFallback = true;
+        } catch (fallbackErr) {
+          if (fallbackErr.isExternalAbort) {
+            return {
+              status: 'aborted',
+              code: 0,
+              reason: '体检已中止',
+              isProxyDomain: isProxy,
+              isPrivateNetwork: isPrivate
+            };
+          }
+          if (fallbackErr.isAborted) {
             return {
               status: 'suspicious',
+              category: isPrivate ? 'intranet' : 'timeout',
               code: 0,
               reason: getFailureReason(true),
-              isProxyDomain: isProxy
+              isProxyDomain: isProxy,
+              isPrivateNetwork: isPrivate
             };
           }
 
-          // 核心防误判探针：未授予跨域权限且无 Access-Control-Allow-Origin 时，普通 fetch 会报 Failed to fetch。
-          // 此处通过 mode: 'no-cors' 探测底层 TCP/TLS 和服务器是否能实际连通，并标明 opaque: true（无法校验 404）。
+          // 回退 2：同源保护防误判探针。通过 mode: 'no-cors' 验证底层 TCP/TLS 与服务端是否连通，
+          // 握手成功则记为连通正常（opaque: true，不误报 404）。
           try {
             const opaqueRes = await fetchStep(
               {
                 method: 'GET',
                 mode: 'no-cors',
+                credentials: 'include',
                 cache: 'no-cache'
               },
               perStepTimeout
             );
             if (opaqueRes) {
+              cancelResponseBody(opaqueRes);
               return {
                 status: 'ok',
                 code: 200,
@@ -3437,26 +3684,94 @@
               };
             }
           } catch (noCorsErr) {
+            if (noCorsErr.isExternalAbort) {
+              return {
+                status: 'aborted',
+                code: 0,
+                reason: '体检已中止',
+                isProxyDomain: isProxy,
+                isPrivateNetwork: isPrivate
+              };
+            }
             if (noCorsErr.isAborted) {
               return {
                 status: 'suspicious',
+                category: isPrivate ? 'intranet' : 'timeout',
                 code: 0,
                 reason: getFailureReason(true),
-                isProxyDomain: isProxy
+                isProxyDomain: isProxy,
+                isPrivateNetwork: isPrivate
               };
             }
             return {
               status: 'suspicious',
+              category: isPrivate ? 'intranet' : 'network',
               code: 0,
               reason: getFailureReason(false, '连接失败（无法连通或站点已下线）'),
-              isProxyDomain: isProxy
+              isProxyDomain: isProxy,
+              isPrivateNetwork: isPrivate
             };
           }
         }
       }
 
+      // 已拿到响应状态与响应头，立刻中止正文传输节省带宽与时间
+      cancelResponseBody(res);
+
       const code = res.status;
+      const finalUrl = res.url || url;
+      const redirectedToAuth = isAuthRedirectUrl(url, finalUrl);
+      const hasWafBlock = hasWafOrChallengeHeader(res.headers);
+      const finalIsPrivate = isPrivate || isPrivateNetworkHost(finalUrl);
+      const finalIsAuthSite = isAuthSite || isAuthProtectedSite(finalUrl);
+
       if (code === 404 || code === 410) {
+        // 高置信防误杀漏斗：以下 4 类场景的 404/410 极易因扩展跨站 SameSite Cookie 限制或
+        // 内网网关/WAF 策略产生假阳性，统一降级保护为 suspicious（需人工确认），绝不直接定性为死链。
+        if (redirectedToAuth) {
+          return {
+            status: 'suspicious',
+            category: 'auth',
+            code,
+            reason: `跳转至登录/认证页后返回 ${code}（通常需浏览器登录态打开）`,
+            isProxyDomain: isProxy,
+            isPrivateNetwork: finalIsPrivate,
+            isAuthProtected: true
+          };
+        }
+        if (hasWafBlock) {
+          return {
+            status: 'suspicious',
+            category: 'waf',
+            code,
+            reason: `疑似被站点防火墙/反爬拦截 (${code})，请打开确认`,
+            isProxyDomain: isProxy,
+            isPrivateNetwork: finalIsPrivate
+          };
+        }
+        if (finalIsPrivate) {
+          return {
+            status: 'suspicious',
+            category: 'intranet',
+            code,
+            reason: `内网服务返回 ${code}（受内网登录态或浏览器导航限制，请打开确认）`,
+            isProxyDomain: isProxy,
+            isPrivateNetwork: true
+          };
+        }
+        if (finalIsAuthSite || usedSimpleFallback) {
+          return {
+            status: 'suspicious',
+            category: 'auth',
+            code,
+            reason: usedSimpleFallback
+              ? `未携带登录态返回 ${code}（可能为私有资源，请打开确认）`
+              : `协作文档/控制台返回 ${code}（受浏览器 SameSite 登录态限制，请打开确认）`,
+            isProxyDomain: isProxy,
+            isPrivateNetwork: finalIsPrivate,
+            isAuthProtected: true
+          };
+        }
         return {
           status: 'dead',
           code,
@@ -3465,6 +3780,13 @@
       }
       if (code >= 300 && code < 400) {
         const location = (res.headers && res.headers.get('location')) || '';
+        if (location && isAuthRedirectUrl(url, location)) {
+          return {
+            status: 'ok',
+            code,
+            reason: '需要登录（站点正常可达）'
+          };
+        }
         return {
           status: 'redirect',
           code,
@@ -3475,68 +3797,179 @@
       if (code === 401 || code === 403) {
         return {
           status: 'suspicious',
+          category: 'auth',
           code,
-          reason: '需要登录或被站点反爬拦截',
-          isProxyDomain: isProxy
+          reason: finalIsPrivate ? '内网服务需要登录或访问权限' : '需要登录或被站点反爬拦截',
+          isProxyDomain: isProxy,
+          isPrivateNetwork: finalIsPrivate,
+          isAuthProtected: true
+        };
+      }
+      if (code === 429) {
+        return {
+          status: 'suspicious',
+          category: 'rate_limit',
+          code,
+          reason: '站点请求限流 (429)，可稍后单条重测',
+          isProxyDomain: isProxy,
+          isPrivateNetwork: finalIsPrivate
         };
       }
       if (code >= 500) {
         return {
           status: 'suspicious',
+          category: 'server',
           code,
           reason: `服务器临时错误 (${code})`,
-          isProxyDomain: isProxy
+          isProxyDomain: isProxy,
+          isPrivateNetwork: finalIsPrivate
+        };
+      }
+      if (code >= 400) {
+        return {
+          status: 'suspicious',
+          category: 'other',
+          code,
+          reason: `站点返回异常状态 (${code})，建议打开确认`,
+          isProxyDomain: isProxy,
+          isPrivateNetwork: finalIsPrivate
         };
       }
       return { status: 'ok', code, reason: '正常' };
     } catch (err) {
+      if (err && err.isExternalAbort) {
+        return {
+          status: 'aborted',
+          code: 0,
+          reason: '体检已中止',
+          isProxyDomain: isProxy,
+          isPrivateNetwork: isPrivate
+        };
+      }
       const isTimeout = !!(
         err &&
         (err.isAborted || err.name === 'AbortError' || String(err).includes('abort'))
       );
       return {
         status: 'suspicious',
+        category: isPrivate ? 'intranet' : isTimeout ? 'timeout' : 'network',
         code: 0,
         reason: getFailureReason(isTimeout),
-        isProxyDomain: isProxy
+        isProxyDomain: isProxy,
+        isPrivateNetwork: isPrivate
       };
     }
   }
 
   async function checkBookmarksHealth(items, options = {}) {
     const concurrency = Math.max(1, Math.min(options.concurrency || 6, 12));
+    const perHostLimit = Math.max(1, Math.min(options.perHostConcurrency || 2, concurrency));
     const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {};
     const timeoutMs = options.timeoutMs || 8000;
     const signal = options.signal;
+    const ignoredUrls = options.ignoredUrls instanceof Set ? options.ignoredUrls : null;
 
     const list = Array.isArray(items) ? items : [];
-    const results = { dead: [], suspicious: [], redirect: [], ok: [] };
+    const results = { dead: [], suspicious: [], redirect: [], ok: [], ignored: [], aborted: false };
     let processed = 0;
-    let cursor = 0;
 
-    async function worker() {
-      while (cursor < list.length) {
-        if (signal && signal.aborted) break;
-        const index = cursor++;
-        const it = list[index];
-        const health = await checkUrlHealth(it.url, timeoutMs);
-        const itemRes = { ...it, ...health };
-
-        if (health.status === 'dead') results.dead.push(itemRes);
-        else if (health.status === 'redirect') results.redirect.push(itemRes);
-        else if (health.status === 'suspicious') results.suspicious.push(itemRes);
-        else results.ok.push(itemRes);
-
+    // 预筛白名单，剩余待探测条目按域名错峰调度（防止同一域名并发过高触发限流/假 404）
+    const pending = [];
+    for (let i = 0; i < list.length; i++) {
+      const it = list[i];
+      if (ignoredUrls && isHealthIgnoredUrl(it, ignoredUrls)) {
+        const itemRes = { ...it, status: 'ignored', code: 200, reason: '已标记忽略' };
+        results.ignored.push(itemRes);
         processed++;
         onProgress(processed, list.length, itemRes);
+      } else {
+        let host = '';
+        try {
+          host = new URL(it.url).hostname.toLowerCase();
+        } catch (e) {
+          host = '';
+        }
+        pending.push({ item: it, host });
       }
     }
 
-    const workers = [];
-    for (let i = 0; i < concurrency; i++) {
-      workers.push(worker());
+    const hostInFlight = new Map();
+    const waiters = [];
+
+    function notifyWaiters() {
+      while (waiters.length) {
+        const wake = waiters.shift();
+        wake();
+      }
     }
-    await Promise.all(workers);
+
+    function takeNextEligible() {
+      for (let i = 0; i < pending.length; i++) {
+        const host = pending[i].host;
+        const active = host ? hostInFlight.get(host) || 0 : 0;
+        if (!host || active < perHostLimit) {
+          return pending.splice(i, 1)[0];
+        }
+      }
+      return null;
+    }
+
+    async function worker() {
+      while (pending.length > 0) {
+        if (signal && signal.aborted) {
+          results.aborted = true;
+          break;
+        }
+        const entry = takeNextEligible();
+        if (!entry) {
+          // 当前剩余条目全属于已达单域并发上限的主机，短暂挂起等任一请求完成后立即唤醒
+          await new Promise(resolve => {
+            waiters.push(resolve);
+          });
+          continue;
+        }
+        const { item: it, host } = entry;
+        if (host) hostInFlight.set(host, (hostInFlight.get(host) || 0) + 1);
+        try {
+          const health = await checkUrlHealth(it.url, { timeoutMs, signal });
+          if (health.status === 'aborted' || (signal && signal.aborted)) {
+            results.aborted = true;
+            break;
+          }
+          const itemRes = { ...it, ...health };
+          if (health.status === 'dead') results.dead.push(itemRes);
+          else if (health.status === 'redirect') results.redirect.push(itemRes);
+          else if (health.status === 'suspicious') results.suspicious.push(itemRes);
+          else results.ok.push(itemRes);
+
+          processed++;
+          onProgress(processed, list.length, itemRes);
+        } finally {
+          if (host) {
+            const left = (hostInFlight.get(host) || 1) - 1;
+            if (left <= 0) hostInFlight.delete(host);
+            else hostInFlight.set(host, left);
+          }
+          notifyWaiters();
+        }
+      }
+    }
+
+    const workerCount = Math.min(concurrency, pending.length || 1);
+    const workers = [];
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', notifyWaiters, { once: true });
+    }
+    try {
+      for (let i = 0; i < workerCount; i++) {
+        workers.push(worker());
+      }
+      await Promise.all(workers);
+    } finally {
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', notifyWaiters);
+      }
+    }
 
     return results;
   }
@@ -4626,6 +5059,16 @@
     checkUrlHealth,
     checkBookmarksHealth,
     isLikelyProxyDomain,
+    isPrivateNetworkHost,
+    isAuthProtectedSite,
+    isAuthRedirectUrl,
+    HEALTH_IGNORED_URLS_KEY,
+    loadHealthIgnoredUrls,
+    invalidateHealthIgnoredUrls,
+    addHealthIgnoredUrl,
+    removeHealthIgnoredUrl,
+    clearHealthIgnoredUrls,
+    isHealthIgnoredUrl,
     toPinyinInitials,
     toPinyinKeywords,
     logError,
