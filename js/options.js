@@ -20,11 +20,15 @@ const queuePersist = debounce(() => {
 }, 600);
 const LLM_PROFILES_KEY = 'bmLlmProfiles';
 const ACTIVE_LLM_PROFILE_KEY = 'bmActiveLlmProfileId';
-// 新标签页外观（宽度 / 配色 / 自定义背景色）
+// 新标签页外观（宽度 / 配色 / 高定主题 / 自定义背景图与特效）
 const NT_APPEARANCE_KEY = 'bmNewtabAppearance';
 const NT_WIDTH_OPTIONS = ['1080', '1440', '1720', '2560', 'auto'];
-const NT_THEME_OPTIONS = ['auto', 'light', 'dark', 'custom'];
+const NT_THEME_OPTIONS =
+  typeof BMThemes !== 'undefined' && Array.isArray(BMThemes.THEME_IDS)
+    ? BMThemes.THEME_IDS
+    : ['auto', 'light', 'dark', 'cyberpunk', 'swiss', 'pixel', 'linen', 'custom'];
 const NT_DEFAULT_BG = '#0f1117';
+let ntWallpaperDataUrl = '';
 let llmProfiles = [];
 let activeLlmProfileId = '';
 let nextProfileId = 0;
@@ -181,6 +185,95 @@ function ntBgRowVisible(show) {
   if (row) row.hidden = !show;
 }
 
+function renderThemeGallery() {
+  const gallery = $('#ntThemeGallery');
+  if (!gallery || typeof BMThemes === 'undefined') return;
+  const current = ($('#setNtTheme') && $('#setNtTheme').value) || 'auto';
+  gallery.innerHTML = BMThemes.PRESETS.map(preset => {
+    const active = current === preset.id;
+    const sw = preset.swatches || ['#f3f5f8', '#ffffff', '#101828', '#2563eb'];
+    const bgColor = sw[0];
+    const panelColor = sw[1];
+    const accentColor = sw[2] || sw[3] || '#2563eb';
+    const selColor = sw[3] || accentColor;
+    const swatchesHtml = sw
+      .map(c => `<span class="theme-card-swatch" style="background:${escapeText(c)}"></span>`)
+      .join('');
+    const badgeHtml = preset.badge
+      ? `<span class="theme-card-badge">${escapeText(preset.badge)}</span>`
+      : '';
+    return (
+      `<button type="button" class="theme-card${active ? ' is-active' : ''}" role="radio" aria-checked="${active ? 'true' : 'false'}" data-theme-card="${escapeText(preset.id)}">` +
+      `<div class="theme-card-preview" data-preview="${escapeText(preset.id)}" style="background-color:${escapeText(bgColor)}">` +
+      `<div class="theme-card-preview-bar">` +
+      `<span class="theme-card-preview-pill" style="background:${escapeText(panelColor)}"></span>` +
+      `<span class="theme-card-preview-dot" style="background:${escapeText(selColor)}"></span>` +
+      `</div>` +
+      `<div class="theme-card-preview-grid">` +
+      `<span class="theme-card-preview-tile" style="background:${escapeText(panelColor)}"></span>` +
+      `<span class="theme-card-preview-tile is-sel" style="background:${escapeText(panelColor)};border-color:${escapeText(accentColor)}"></span>` +
+      `<span class="theme-card-preview-tile" style="background:${escapeText(panelColor)}"></span>` +
+      `</div>` +
+      `</div>` +
+      `<div class="theme-card-meta">` +
+      `<span class="theme-card-name">${escapeText(preset.name)}</span>` +
+      badgeHtml +
+      `</div>` +
+      `<div class="theme-card-desc">${escapeText(preset.desc)}</div>` +
+      `<div class="theme-card-swatches" aria-hidden="true">${swatchesHtml}</div>` +
+      `</button>`
+    );
+  }).join('');
+}
+
+function syncThemeGalleryActive(themeId) {
+  const gallery = $('#ntThemeGallery');
+  if (!gallery) return;
+  gallery.querySelectorAll('.theme-card[data-theme-card]').forEach(btn => {
+    const isActive = btn.getAttribute('data-theme-card') === themeId;
+    btn.classList.toggle('is-active', isActive);
+    btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
+  });
+}
+
+function renderWallpaperPanel() {
+  const thumb = $('#ntWpThumb');
+  const hint = $('#ntWpHint');
+  const clearBtn = $('#ntWpClearBtn');
+  const enabledEl = $('#setNtWallpaperEnabled');
+  const sliders = $('#ntWpSliders');
+  const hasImg = Boolean(ntWallpaperDataUrl);
+  if (thumb) {
+    if (hasImg) {
+      thumb.style.backgroundImage = `url("${ntWallpaperDataUrl.replace(/"/g, '%22')}")`;
+      thumb.textContent = '';
+    } else {
+      thumb.style.backgroundImage = '';
+      thumb.textContent = '未设置';
+    }
+  }
+  if (clearBtn) clearBtn.hidden = !hasImg;
+  if (hint) {
+    if (hasImg) {
+      const kb = Math.max(1, Math.round((ntWallpaperDataUrl.length * 3) / 4 / 1024));
+      hint.textContent = `已缓存轻量壁纸（约 ${kb} KB）· 支持点击按钮或拖拽图片替换`;
+    } else {
+      hint.textContent = '支持点击选择或直接拖拽图片到此处，本地自动压缩为轻量 WebP';
+    }
+  }
+  if (enabledEl && !hasImg) enabledEl.checked = false;
+  if (sliders) sliders.hidden = !(hasImg && enabledEl && enabledEl.checked);
+}
+
+function updateWallpaperSliderLabels() {
+  const dimEl = $('#setNtWallpaperDim');
+  const blurEl = $('#setNtWallpaperBlur');
+  const dimVal = $('#ntWpDimVal');
+  const blurVal = $('#ntWpBlurVal');
+  if (dimVal && dimEl) dimVal.textContent = `${dimEl.value}%`;
+  if (blurVal && blurEl) blurVal.textContent = `${blurEl.value}px`;
+}
+
 function fillNtAppearance(raw) {
   raw = raw && typeof raw === 'object' ? raw : {};
   const modeEl = $('#setNtMode');
@@ -202,7 +295,29 @@ function fillNtAppearance(raw) {
   if (hexEl) hexEl.value = bg;
   const railsEl = $('#setNtRails');
   if (railsEl) railsEl.checked = raw.rails !== false;
+  const syncEl = $('#setNtSyncPages');
+  if (syncEl) syncEl.checked = raw.syncPages !== false;
+  const fxEl = $('#setNtReducedFx');
+  if (fxEl) fxEl.checked = raw.reducedFx === true;
+  const wpEnEl = $('#setNtWallpaperEnabled');
+  if (wpEnEl) wpEnEl.checked = raw.wallpaperEnabled === true;
+  const wpDimEl = $('#setNtWallpaperDim');
+  if (wpDimEl) {
+    const dim = Number(raw.wallpaperDim);
+    wpDimEl.value = String(Number.isFinite(dim) ? Math.min(80, Math.max(0, dim)) : 35);
+  }
+  const wpBlurEl = $('#setNtWallpaperBlur');
+  if (wpBlurEl) {
+    const blur = Number(raw.wallpaperBlur);
+    wpBlurEl.value = String(Number.isFinite(blur) ? Math.min(12, Math.max(0, blur)) : 0);
+  }
   ntBgRowVisible(themeEl ? themeEl.value === 'custom' : false);
+  syncThemeGalleryActive(themeEl ? themeEl.value : 'auto');
+  updateWallpaperSliderLabels();
+  renderWallpaperPanel();
+  if (typeof BMThemes !== 'undefined' && typeof BMThemes.apply === 'function') {
+    BMThemes.apply(raw, { page: 'options' });
+  }
 }
 
 function normalizeNtRedirectUrl(rawUrl) {
@@ -221,13 +336,23 @@ function ntAppearanceValue() {
   const mode = ($('#setNtMode') && $('#setNtMode').value) || 'full';
   const redirectUrl = ($('#setNtRedirectUrl') && $('#setNtRedirectUrl').value.trim()) || '';
   const railsEl = $('#setNtRails');
+  const syncEl = $('#setNtSyncPages');
+  const fxEl = $('#setNtReducedFx');
+  const wpEnEl = $('#setNtWallpaperEnabled');
+  const wpDimEl = $('#setNtWallpaperDim');
+  const wpBlurEl = $('#setNtWallpaperBlur');
   return {
     mode,
     redirectUrl,
     width: $('#setNtWidth').value,
     theme: $('#setNtTheme').value,
     bg: /^#[0-9a-fA-F]{6}$/.test(hex) ? hex.toLowerCase() : NT_DEFAULT_BG,
-    rails: railsEl ? railsEl.checked : true
+    rails: railsEl ? railsEl.checked : true,
+    syncPages: syncEl ? syncEl.checked : true,
+    reducedFx: fxEl ? fxEl.checked : false,
+    wallpaperEnabled: Boolean(wpEnEl && wpEnEl.checked && ntWallpaperDataUrl),
+    wallpaperDim: wpDimEl ? Number(wpDimEl.value) : 35,
+    wallpaperBlur: wpBlurEl ? Number(wpBlurEl.value) : 0
   };
 }
 
@@ -236,6 +361,9 @@ async function persistNtAppearance(msg) {
     const value = ntAppearanceValue();
     if (value.mode === 'disabled' || value.redirectUrl) {
       value.redirectUrl = normalizeNtRedirectUrl(value.redirectUrl);
+    }
+    if (typeof BMThemes !== 'undefined' && typeof BMThemes.apply === 'function') {
+      BMThemes.apply(value, { page: 'options' });
     }
     await chrome.storage.local.set({ [NT_APPEARANCE_KEY]: value });
     setNtMsg('', '');
@@ -1313,6 +1441,10 @@ async function load() {
     );
     renderTagSyncStatus(tagSyncStatus);
     renderTagSyncDiagnostics();
+    if (typeof BMThemes !== 'undefined' && typeof BMThemes.loadWallpaper === 'function') {
+      ntWallpaperDataUrl = await BMThemes.loadWallpaper();
+    }
+    renderThemeGallery();
     fillNtAppearance(r[NT_APPEARANCE_KEY]);
     await refreshReorgRollbackButton();
     renderSectionStatuses();
@@ -1494,6 +1626,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
     // 另一窗口（新标签页 / 另一设置页）改外观时同步到本页表单
     const next = changes[NT_APPEARANCE_KEY].newValue;
     if (next && !sameStoredValue(next, ntAppearanceValue())) fillNtAppearance(next);
+  }
+  const wpKey =
+    (typeof BMThemes !== 'undefined' && BMThemes.WALLPAPER_STORAGE_KEY) || 'bmThemeWallpaper';
+  if (changes[wpKey]) {
+    const val = changes[wpKey].newValue;
+    ntWallpaperDataUrl = typeof val === 'string' && val.startsWith('data:image/') ? val : '';
+    renderWallpaperPanel();
   }
   renderSectionStatuses();
 });
@@ -2514,6 +2653,11 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#setAutoAiTag').addEventListener('change', persistAutoAiTag);
   $('#setTagSync').addEventListener('change', persistTagSync);
   $('#btnForcePushSync')?.addEventListener('click', handleForcePushSync);
+  // 瞬时恢复已保存主题，消除设置页打开时的闪烁
+  if (typeof BMThemes !== 'undefined' && typeof BMThemes.bindAutoSync === 'function') {
+    BMThemes.bindAutoSync('options');
+  }
+  renderThemeGallery();
   // 新标签页外观：改动即存，新标签页通过 onChanged 实时生效
   // 取色或输入色值即代表「要用这个背景色」：若配色还没切到「自定义」，
   // 保存下来的 bg 会被 theme='auto'/'light'/'dark' 忽略，表现为「设置背景色无效」。
@@ -2522,7 +2666,20 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!themeEl || themeEl.value === 'custom') return;
     themeEl.value = 'custom';
     ntBgRowVisible(true);
+    syncThemeGalleryActive('custom');
   };
+  $('#ntThemeGallery')?.addEventListener('click', event => {
+    const card = event.target.closest('.theme-card[data-theme-card]');
+    if (!card) return;
+    const id = card.getAttribute('data-theme-card');
+    const themeEl = $('#setNtTheme');
+    if (!id || !themeEl) return;
+    themeEl.value = id;
+    ntBgRowVisible(id === 'custom');
+    syncThemeGalleryActive(id);
+    const preset = typeof BMThemes !== 'undefined' ? BMThemes.getPreset(id) : null;
+    persistNtAppearance(`已切换主题：${preset ? preset.name : id}`);
+  });
   $('#setNtMode')?.addEventListener('change', () => {
     const isDis = $('#setNtMode').value === 'disabled';
     const row = $('#ntRedirectRow');
@@ -2534,9 +2691,92 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#setNtRails')?.addEventListener('change', () =>
     persistNtAppearance($('#setNtRails').checked ? '已开启宽屏两侧边栏' : '已关闭宽屏两侧边栏')
   );
+  $('#setNtSyncPages')?.addEventListener('change', () =>
+    persistNtAppearance(
+      $('#setNtSyncPages').checked ? '主题已同步至侧边栏与设置页' : '主题仅作用于新标签页'
+    )
+  );
+  $('#setNtReducedFx')?.addEventListener('change', () =>
+    persistNtAppearance(
+      $('#setNtReducedFx').checked ? '已开启精简特效省电模式' : '已恢复完整主题特效'
+    )
+  );
   $('#setNtTheme').addEventListener('change', () => {
     ntBgRowVisible($('#setNtTheme').value === 'custom');
+    syncThemeGalleryActive($('#setNtTheme').value);
     persistNtAppearance('新标签页配色已保存');
+  });
+  const handleWallpaperFile = async file => {
+    if (!file || typeof BMThemes === 'undefined') return;
+    try {
+      setNtMsg('正在本地压缩背景图…', '');
+      const compressed = await BMThemes.compressWallpaper(file);
+      await BMThemes.saveWallpaper(compressed.dataUrl);
+      ntWallpaperDataUrl = compressed.dataUrl;
+      const wpEnEl = $('#setNtWallpaperEnabled');
+      if (wpEnEl) wpEnEl.checked = true;
+      renderWallpaperPanel();
+      await persistNtAppearance(
+        `背景图已保存（${compressed.width}×${compressed.height}，约 ${Math.max(1, Math.round(compressed.bytes / 1024))} KB）`
+      );
+    } catch (e) {
+      setNtMsg('背景图设置失败：' + (e.message || e), 'err');
+    }
+  };
+  $('#ntWpPickBtn')?.addEventListener('click', () => $('#ntWpFile')?.click());
+  $('#ntWpFile')?.addEventListener('change', async event => {
+    const input = event.target;
+    const file = input && input.files && input.files[0];
+    try {
+      await handleWallpaperFile(file);
+    } finally {
+      if (input) input.value = '';
+    }
+  });
+  // 支持将本地图片直接拖拽到壁纸设置卡片
+  const wpPanel = $('#ntWallpaperPanel');
+  if (wpPanel) {
+    wpPanel.addEventListener('dragover', e => {
+      e.preventDefault();
+      wpPanel.classList.add('is-dragover');
+    });
+    wpPanel.addEventListener('dragleave', () => wpPanel.classList.remove('is-dragover'));
+    wpPanel.addEventListener('drop', async e => {
+      e.preventDefault();
+      wpPanel.classList.remove('is-dragover');
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) await handleWallpaperFile(file);
+    });
+  }
+  $('#ntWpClearBtn')?.addEventListener('click', async () => {
+    if (typeof BMThemes !== 'undefined') await BMThemes.clearWallpaper();
+    ntWallpaperDataUrl = '';
+    const wpEnEl = $('#setNtWallpaperEnabled');
+    if (wpEnEl) wpEnEl.checked = false;
+    renderWallpaperPanel();
+    await persistNtAppearance('已移除自定义背景图');
+  });
+  $('#setNtWallpaperEnabled')?.addEventListener('change', () => {
+    const el = $('#setNtWallpaperEnabled');
+    if (el && el.checked && !ntWallpaperDataUrl) {
+      // 未选图时直接帮用户弹出图片选择器，避免复选框点不动
+      el.checked = false;
+      $('#ntWpFile')?.click();
+      return;
+    }
+    renderWallpaperPanel();
+    persistNtAppearance(
+      $('#setNtWallpaperEnabled').checked ? '已启用自定义背景图' : '已暂停自定义背景图'
+    );
+  });
+  const persistWpSlider = debounce(() => persistNtAppearance(null), 160);
+  $('#setNtWallpaperDim')?.addEventListener('input', () => {
+    updateWallpaperSliderLabels();
+    persistWpSlider();
+  });
+  $('#setNtWallpaperBlur')?.addEventListener('input', () => {
+    updateWallpaperSliderLabels();
+    persistWpSlider();
   });
   $('#setNtBg').addEventListener('input', () => {
     useCustomThemeForBg();

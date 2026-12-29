@@ -79,7 +79,7 @@ jobs:
           set -euo pipefail
           archive="bookmark-manager-${GITHUB_REF_NAME#v}.zip"
           mkdir -p dist-extension
-          zip -r "dist-extension/$archive" css icons js manifest.json newtab.html options.html popup.html
+          zip -r "dist-extension/$archive" assets css icons js manifest.json newtab.html options.html popup.html
           unzip -t "dist-extension/$archive"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4

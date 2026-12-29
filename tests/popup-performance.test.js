@@ -331,6 +331,7 @@ describe('侧边栏首屏', () => {
         'js/rules-data.js',
         'js/lib.js',
         'js/ui.js',
+        'js/themes.js',
         'js/updater.js',
         'js/analyzer.js',
         'js/popup-modals.js',

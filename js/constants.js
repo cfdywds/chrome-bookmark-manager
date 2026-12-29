@@ -29,7 +29,9 @@
     AUTO_UPDATE_ENABLED: 'bmAutoUpdateEnabled',
     UPDATE_CACHE: 'bmUpdateCache',
     UPDATE_TASK: 'bmUpdateTask',
-    UPDATE_DISMISSED: 'bmUpdateDismissedVersion'
+    UPDATE_DISMISSED: 'bmUpdateDismissedVersion',
+    NEWTAB_APPEARANCE: 'bmNewtabAppearance',
+    THEME_WALLPAPER: 'bmThemeWallpaper'
   });
 
   const MESSAGES = Object.freeze({

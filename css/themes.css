@@ -1,0 +1,1950 @@
+/* =========================================================
+   书签管家 · 主题扩展包 (css/themes.css)
+   —— 4 款风格截然不同的高定主题 + 低开销特效 + 自定义壁纸层 + 主题画廊
+   加载顺序：tokens.css → themes.css → popup.css → newtab.css
+
+   性能铁律：
+   1) 全部背景画卷均为本地 1600px 轻量 WebP 或纯 CSS 渐变（零外链、离线秒开）；
+   2) 固定背景层统一使用 position: fixed + contain: strict（绝不使用重绘型固定背景附着）；
+   3) 零常驻大图缩放循环、零卡片网格大面积实时 blur；
+   4) 全面支持 [data-theme-fx='reduced'] 与 prefers-reduced-motion 一键降级。
+   ========================================================= */
+
+/* =========================================================
+   0. 通用文本选区、自定义壁纸层、纯 GPU 动效关键帧与未吸顶透明头部
+   注：全部关键帧严格只动 transform / opacity（GPU 合成层，0 Layout / 0 Paint）
+   ========================================================= */
+@keyframes bm-cyber-scan {
+  0% {
+    transform: translate3d(-135%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(260%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+}
+@keyframes bm-pixel-blink {
+  0%,
+  54% {
+    opacity: 1;
+  }
+  55%,
+  100% {
+    opacity: 0.25;
+  }
+}
+@keyframes bm-pulse-soft {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes bm-theme-enter {
+  0% {
+    opacity: 0.72;
+    transform: translate3d(0, 4px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+:root[data-theme-switching='1'] body.nt-body .nt-wrap {
+  animation: bm-theme-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sr-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+::selection {
+  background: var(--sel-bg, color-mix(in srgb, var(--primary) 26%, transparent));
+  color: var(--sel-ink, var(--ink));
+}
+
+.bm-wallpaper-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+}
+.bm-wallpaper-layer[hidden] {
+  display: none !important;
+}
+.bm-wallpaper-img {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  transform: translateZ(0);
+}
+.bm-wallpaper-scrim {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg) 70%, #000000);
+  opacity: var(--bm-wp-dim, 0.35);
+}
+
+/* 有壁纸或主题背景画卷时确保主内容区位于固定背景层（z-index: 0）之上；
+   注意：.nt-rail 自身已是 position: fixed; z-index: 10，绝不能覆写其 position */
+body.nt-body .nt-wrap {
+  position: relative;
+  z-index: 2;
+}
+
+/* 有自定义壁纸时的通透头部与高可读卡片底衬；同时隐藏主题自带背景层避免双重叠加 */
+body.nt-body.has-wallpaper::before,
+body.nt-body.has-wallpaper::after {
+  display: none !important;
+}
+body.nt-body.has-wallpaper .nt-head {
+  background: transparent;
+}
+body.nt-body.has-wallpaper .nt-head.is-stuck {
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-radius: 0 0 var(--radius) var(--radius);
+  padding-left: var(--space-3);
+  padding-right: var(--space-3);
+  margin-left: calc(var(--space-3) * -1);
+  margin-right: calc(var(--space-3) * -1);
+}
+body.nt-body.has-wallpaper .nt-card,
+body.nt-body.has-wallpaper .nt-rail-sec {
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+}
+
+/* =========================================================
+   0.5 主题化矢量品牌 Logo + 零重排平滑吸顶悬浮坞 + 侧栏文字高可读统一规则
+   ========================================================= */
+.nt-brand .brand-icon.brand-logo {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-xs);
+  background: var(--grad-brand);
+  color: var(--on-grad);
+  box-shadow: var(--shadow-sm);
+  flex-shrink: 0;
+  transition:
+    background var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
+}
+.nt-brand .brand-icon.brand-logo .ico {
+  width: 15px;
+  height: 15px;
+}
+
+/* 4 款高定主题下：保持吸顶头部盒模型恒定（彻底消除滚动临界点 8px 跳变抖动与标签折行重排），
+   仅用 ::after 独立背板的 opacity 淡入淡出实现 60fps 丝滑悬浮玻璃坞 */
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-head,
+:root[data-nt-theme='swiss'] body.nt-body .nt-head,
+:root[data-nt-theme='pixel'] body.nt-body .nt-head,
+:root[data-nt-theme='linen'] body.nt-body .nt-head {
+  background: transparent;
+  padding-top: 12px;
+  padding-bottom: 16px;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-head.is-stuck,
+:root[data-nt-theme='swiss'] body.nt-body .nt-head.is-stuck,
+:root[data-nt-theme='pixel'] body.nt-body .nt-head.is-stuck,
+:root[data-nt-theme='linen'] body.nt-body .nt-head.is-stuck {
+  background: transparent;
+  padding-top: 12px;
+  padding-bottom: 16px;
+  box-shadow: none;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-head.is-stuck .nt-top,
+:root[data-nt-theme='swiss'] body.nt-body .nt-head.is-stuck .nt-top,
+:root[data-nt-theme='pixel'] body.nt-body .nt-head.is-stuck .nt-top,
+:root[data-nt-theme='linen'] body.nt-body .nt-head.is-stuck .nt-top {
+  margin-bottom: 16px;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-head.is-stuck .nt-search,
+:root[data-nt-theme='swiss'] body.nt-body .nt-head.is-stuck .nt-search,
+:root[data-nt-theme='pixel'] body.nt-body .nt-head.is-stuck .nt-search,
+:root[data-nt-theme='linen'] body.nt-body .nt-head.is-stuck .nt-search {
+  margin-bottom: 16px;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-head::after,
+:root[data-nt-theme='swiss'] body.nt-body .nt-head::after,
+:root[data-nt-theme='pixel'] body.nt-body .nt-head::after,
+:root[data-nt-theme='linen'] body.nt-body .nt-head::after {
+  content: '';
+  position: absolute;
+  inset: 0 -16px 0 -16px;
+  z-index: -1;
+  border-radius: 0 0 var(--radius) var(--radius);
+  pointer-events: none;
+  opacity: 0;
+  will-change: opacity;
+  transition: opacity 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-head.is-stuck::after,
+:root[data-nt-theme='swiss'] body.nt-body .nt-head.is-stuck::after,
+:root[data-nt-theme='pixel'] body.nt-body .nt-head.is-stuck::after,
+:root[data-nt-theme='linen'] body.nt-body .nt-head.is-stuck::after {
+  opacity: 1;
+}
+/* 吸顶时保持标签样式稳定，避免 24+ 个标签集体切换 border/box-shadow 引发掉帧 */
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-head.is-stuck .nt-tag:not(.active),
+:root[data-nt-theme='swiss'] body.nt-body .nt-head.is-stuck .nt-tag:not(.active),
+:root[data-nt-theme='pixel'] body.nt-body .nt-head.is-stuck .nt-tag:not(.active),
+:root[data-nt-theme='linen'] body.nt-body .nt-head.is-stuck .nt-tag:not(.active) {
+  box-shadow: none;
+}
+
+/* 4 款高定主题与壁纸模式下：取消 .nt-rail 默认 0.8 变灰，让左右两侧文字清晰锐利 */
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail,
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail,
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail,
+:root[data-nt-theme='linen'] body.nt-body .nt-rail,
+body.nt-body.has-wallpaper .nt-rail {
+  opacity: 0.98;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-rf-cnt,
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-rail-meta,
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail .nt-rf-cnt,
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail .nt-rail-meta,
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail .nt-rf-cnt,
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail .nt-rail-meta,
+:root[data-nt-theme='linen'] body.nt-body .nt-rail .nt-rf-cnt,
+:root[data-nt-theme='linen'] body.nt-body .nt-rail .nt-rail-meta {
+  opacity: 0.96;
+}
+
+/* =========================================================
+   1. 主题 01 · 赛博夜城（Cyberpunk 2077 荒坂黑红黄 HUD 版）
+   视觉世界：深炭黑/暗酒紫红 × 霓虹猩红(#ff2a6d) × 电光柠黄(#fcee09)，彻底去蓝
+   全息通透暗红玻璃卡片 + 斜切黄黑铭牌 + 战术切角搜索坞 + HUD 准星侧栏
+   ========================================================= */
+:root[data-nt-theme='cyberpunk'] {
+  --bg: #0c080d;
+  --panel: #1c1019;
+  --ink: #fff8fa;
+  --ink-2: #f5d5df;
+  --muted: #d698ae;
+  --line: rgba(255, 42, 109, 0.36);
+  --line-2: rgba(252, 238, 9, 0.76);
+  --primary: #ff2a6d;
+  --primary-2: #fcee09;
+  --primary-3: #ff8ab0;
+  --primary-soft: rgba(255, 42, 109, 0.22);
+  --accent: #fcee09;
+  --pink: #ff2a6d;
+  --grad: linear-gradient(135deg, #fcee09 0%, #ff2a6d 100%);
+  --grad-action: linear-gradient(135deg, #e11d5a 0%, #ff2a6d 100%);
+  --grad-brand: linear-gradient(135deg, #fcee09 0%, #ff2a6d 100%);
+  --grad-soft: linear-gradient(135deg, rgba(252, 238, 9, 0.2) 0%, rgba(255, 42, 109, 0.24) 100%);
+  --danger: #ff3b5c;
+  --danger-soft: rgba(255, 59, 92, 0.24);
+  --warn: #fcee09;
+  --warn-soft: rgba(252, 238, 9, 0.22);
+  --ok: #34f5a8;
+  --ok-strong: #8affd2;
+  --ok-soft: rgba(52, 245, 168, 0.18);
+  --shadow-sm: 0 2px 12px rgba(8, 3, 8, 0.52);
+  --shadow: 0 10px 30px rgba(8, 3, 8, 0.6);
+  --shadow-lg: 0 20px 52px rgba(8, 3, 8, 0.72);
+  --shadow-sticky: 0 8px 26px -10px rgba(255, 42, 109, 0.42);
+  --surface-sub: #291623;
+  --surface-sub-hover: #381d2f;
+  --surface-foot: #110910;
+  --field-bg: #170d15;
+  --toast-bg: rgba(16, 8, 15, 0.96);
+  --toast-ink: #fcee09;
+  --toast-muted: #f0a8bf;
+  --on-solid: #0c080d;
+  --on-grad: #0c080d;
+  --mark-bg: #fcee09;
+  --mark-ink: #0c080d;
+  --progress-bg: rgba(24, 12, 21, 0.96);
+  --plan-keep-bg: rgba(52, 245, 168, 0.18);
+  --fav-bg: #261321;
+  --hint-line: rgba(255, 42, 109, 0.48);
+  --emoji-saturate: 1.08;
+  --sel-bg: #fcee09;
+  --sel-ink: #0c080d;
+  --radius-xs: 2px;
+  --radius-sm: 2px;
+  --radius: 3px;
+  --radius-lg: 4px;
+  color-scheme: dark;
+}
+
+/* 赛博夜城 · 极简红金赛博天际线壁纸（中心全透释放远景光柱与海面镜影，仅极边缘轻收暗角） */
+:root[data-nt-theme='cyberpunk'] body.nt-body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  contain: strict;
+  background: #0c080d url('../assets/wallpapers/cyberpunk.webp') center / cover no-repeat;
+  transform: translateZ(0);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  contain: strict;
+  background:
+    radial-gradient(ellipse 92% 88% at 50% 54%, transparent 52%, rgba(8, 4, 10, 0.32) 100%),
+    linear-gradient(180deg, rgba(10, 6, 12, 0.16) 0%, transparent 32%, transparent 100%);
+}
+
+/* 赛博夜城 · 全息悬浮坞背板（纯 opacity 淡入，零重排零抖动） */
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-head::after {
+  background: linear-gradient(
+    180deg,
+    rgba(16, 8, 16, 0.92) 0%,
+    rgba(24, 12, 22, 0.84) 84%,
+    rgba(24, 12, 22, 0.72) 100%
+  );
+  border: 1px solid rgba(255, 42, 109, 0.4);
+  border-top: 0;
+  border-radius: 0 0 10px 10px;
+  box-shadow:
+    0 16px 36px -10px rgba(8, 3, 8, 0.78),
+    inset 0 -1px 0 rgba(252, 238, 9, 0.46);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-head.is-stuck::before {
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    #fcee09 20%,
+    #ff2a6d 62%,
+    #b91c48 86%,
+    transparent
+  );
+}
+/* 顶栏 2077 荒坂标志性电光黄机甲 Logo、黄红光谱底线与斜切黄黑版本号铭牌 */
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-top {
+  padding-bottom: 10px;
+  border-bottom: 1px solid transparent;
+  background: linear-gradient(
+      90deg,
+      #fcee09 0%,
+      #ff2a6d 42%,
+      #b91c48 76%,
+      rgba(185, 28, 72, 0) 100%
+    )
+    left bottom / 100% 1px no-repeat;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-brand .brand-icon.brand-logo {
+  background: #fcee09;
+  color: #0c080d;
+  border: 1px solid #fcee09;
+  border-radius: 0;
+  box-shadow:
+    2px 2px 0 #ff2a6d,
+    0 0 16px -2px rgba(252, 238, 9, 0.55);
+  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 5px 100%, 0 calc(100% - 5px));
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-brand {
+  color: #fff8fa;
+  font-weight: 800;
+  text-shadow:
+    0 0 14px rgba(255, 42, 109, 0.56),
+    0 1px 4px rgba(0, 0, 0, 0.78);
+  letter-spacing: 0.05em;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-version {
+  background: #fcee09;
+  color: #0c080d;
+  border: none;
+  border-radius: 0;
+  padding: 1px 8px;
+  font-family: var(--font-mono);
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  clip-path: polygon(4px 0, 100% 0, calc(100% - 4px) 100%, 0 100%);
+  box-shadow: 0 0 14px -2px rgba(252, 238, 9, 0.45);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-count {
+  color: #ffd0df;
+  text-shadow: 0 1px 4px rgba(8, 3, 8, 0.88);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-panel-group,
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-view-toggle,
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-theme-btn {
+  border-radius: 2px;
+  border-color: rgba(255, 42, 109, 0.46);
+  background: rgba(24, 12, 22, 0.68);
+  color: #fff4f8;
+  box-shadow: inset 0 1px 0 rgba(255, 160, 192, 0.22);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-theme-btn:hover,
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-theme-btn[aria-expanded='true'] {
+  border-color: #fcee09;
+  color: #fcee09;
+  background: rgba(252, 238, 9, 0.16);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-view-btn.active {
+  background: #fcee09;
+  color: #0c080d;
+  border-radius: 1px;
+  font-weight: 700;
+}
+/* 战术双切角神经搜索坞：左侧 4px 电光黄识别条 + 霓虹猩红棱边 + 聚焦黄红辉光 */
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-search.search-box {
+  border-radius: 0;
+  background: linear-gradient(90deg, rgba(28, 12, 24, 0.8) 0%, rgba(20, 10, 19, 0.7) 100%);
+  border: 1px solid rgba(255, 42, 109, 0.62);
+  clip-path: polygon(
+    0 0,
+    calc(100% - 12px) 0,
+    100% 12px,
+    100% 100%,
+    12px 100%,
+    0 calc(100% - 12px)
+  );
+  box-shadow:
+    inset 4px 0 0 #fcee09,
+    inset 0 1px 0 rgba(255, 148, 184, 0.32),
+    0 10px 28px rgba(8, 3, 8, 0.54);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-search.search-box:focus-within {
+  border-color: #fcee09;
+  background: rgba(28, 12, 24, 0.88);
+  box-shadow:
+    inset 5px 0 0 #fcee09,
+    inset 0 1px 0 rgba(252, 238, 9, 0.48),
+    0 0 26px -4px rgba(255, 42, 109, 0.58);
+}
+/* 战术芯片标签栏：暗炭红通透芯片 + 激活态 2077 招牌电光黄黑标配猩红硬光影 */
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-tag {
+  border-radius: 0;
+  border-color: rgba(255, 42, 109, 0.4);
+  background: rgba(22, 11, 20, 0.68);
+  color: #ffe8f0;
+  font-family: var(--font-mono);
+  clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 0 100%);
+  text-shadow: 0 1px 3px rgba(8, 3, 8, 0.82);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-tag .cnt {
+  color: #ff9bbd;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-tag:hover {
+  border-color: #fcee09;
+  color: #fff6a6;
+  background: rgba(255, 42, 109, 0.28);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-tag.active {
+  background: #fcee09;
+  border-color: #fcee09;
+  color: #0c080d;
+  font-weight: 800;
+  text-shadow: none;
+  box-shadow:
+    2px 2px 0 #ff2a6d,
+    0 0 18px -2px rgba(252, 238, 9, 0.5);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-tag.active .cnt {
+  color: #362d00;
+}
+/* 极通透暗炭红全息玻璃书签卡片：布局隔离 60fps + 猩红棱边 + 右上 10px 精密单切角 */
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-grid:not(.is-list) .nt-card-wrap {
+  contain: layout style;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-grid:not(.is-list) .nt-card {
+  position: relative;
+  border-radius: 2px;
+  background: linear-gradient(
+    142deg,
+    rgba(34, 14, 28, 0.56) 0%,
+    rgba(18, 9, 18, 0.66) 56%,
+    rgba(44, 14, 30, 0.58) 100%
+  );
+  border: 1px solid rgba(255, 42, 109, 0.4);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 160, 192, 0.34),
+    inset 0 -1px 0 rgba(252, 238, 9, 0.14),
+    0 8px 22px -10px rgba(8, 3, 8, 0.62);
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
+}
+/* 卡片文字锐利暗影：在通透暗红玻璃上字字清晰锋利 */
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-card-title {
+  color: #fff8fa;
+  text-shadow: 0 1px 4px rgba(8, 3, 8, 0.9);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-card-host {
+  color: #ffb8cf;
+  text-shadow: 0 1px 3px rgba(8, 3, 8, 0.86);
+}
+/* 仅在鼠标悬停时才生成红黄霓虹光刃伪元素，平时 0 额外图层 */
+:root[data-nt-theme='cyberpunk']
+  body.nt-body
+  .nt-grid:not(.is-list)
+  .nt-card-wrap:hover
+  .nt-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 42, 109, 0.3) 44%,
+    rgba(252, 238, 9, 0.26) 76%,
+    transparent 100%
+  );
+  pointer-events: none;
+  animation: bm-cyber-scan 500ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+/* 右上 10px 单切角的 45° 精密闭合光棱（默认霓虹猩红，悬浮与选中点亮电光柠黄） */
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-grid:not(.is-list) .nt-card::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 12px;
+  height: 12px;
+  background: linear-gradient(
+    225deg,
+    transparent 0 6.2px,
+    rgba(255, 42, 109, 0.72) 6.2px 7.8px,
+    transparent 7.8px
+  );
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+:root[data-nt-theme='cyberpunk']
+  body.nt-body
+  .nt-grid:not(.is-list)
+  .nt-card-wrap:hover
+  .nt-card::after,
+:root[data-nt-theme='cyberpunk']
+  body.nt-body
+  .nt-grid:not(.is-list)
+  .nt-card-wrap:focus-within
+  .nt-card::after {
+  background: linear-gradient(225deg, transparent 0 5.8px, #fcee09 5.8px 8.2px, transparent 8.2px);
+}
+:root[data-nt-theme='cyberpunk']
+  body.nt-body
+  .nt-grid:not(.is-list)
+  .nt-card-wrap.kb-active
+  .nt-card::after {
+  background: linear-gradient(225deg, transparent 0 5.6px, #fcee09 5.6px 8.4px, transparent 8.4px);
+  animation: bm-pulse-soft 1.4s ease-in-out infinite;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-fav {
+  border-radius: 2px;
+  border-color: rgba(255, 42, 109, 0.5);
+  background: rgba(34, 14, 28, 0.76);
+  box-shadow: inset 0 0 12px rgba(255, 42, 109, 0.18);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-tag-chip {
+  border-radius: 1px;
+  border-color: rgba(255, 42, 109, 0.6);
+  background: rgba(255, 42, 109, 0.24);
+  color: #ffdce8;
+  font-family: var(--font-mono);
+}
+/* 悬浮爆发：轻盈上浮 + 炽烈霓虹猩红能源边 + 图标电光黄光圈 + 标题亮黄 */
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-card-wrap:hover .nt-card,
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-card-wrap:focus-within .nt-card {
+  transform: translate3d(0, -3px, 0);
+  border-color: #ff2a6d;
+  background: linear-gradient(
+    142deg,
+    rgba(72, 18, 44, 0.78) 0%,
+    rgba(28, 11, 24, 0.84) 62%,
+    rgba(56, 16, 36, 0.8) 100%
+  );
+  box-shadow:
+    inset 3px 0 0 #ff2a6d,
+    inset 0 1px 0 rgba(255, 160, 192, 0.5),
+    0 0 26px -4px rgba(255, 42, 109, 0.64),
+    0 12px 28px -8px rgba(8, 3, 8, 0.66);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-card-wrap:hover .nt-fav {
+  border-color: #fcee09;
+  box-shadow: 0 0 14px -2px rgba(252, 238, 9, 0.58);
+  transform: scale(1.06);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-card-wrap:hover .nt-card-title {
+  color: #fff066;
+}
+/* 键盘选中态：2077 招牌电光柠黄(#fcee09)战术锁定框 + 外发光环 */
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-card-wrap.kb-active .nt-card,
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-card-wrap.kb-active:hover .nt-card {
+  transform: translate3d(0, -2px, 0);
+  background: linear-gradient(
+    138deg,
+    rgba(52, 42, 18, 0.82) 0%,
+    rgba(36, 12, 28, 0.86) 56%,
+    rgba(22, 10, 20, 0.86) 100%
+  );
+  border-color: #fcee09;
+  box-shadow:
+    inset 4px 0 0 #fcee09,
+    0 0 0 2px rgba(252, 238, 9, 0.32),
+    0 0 28px -4px rgba(252, 238, 9, 0.56);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-card-wrap.kb-active .nt-card-title {
+  color: #fcee09;
+}
+/* 赛博 2077 荒坂 HUD 准星左右侧栏：通透暗炭红玻璃 + 左上/右下电光黄 L 型战术准星角标 */
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail-sec {
+  border-radius: 2px;
+  background-color: rgba(20, 10, 19, 0.76);
+  background-image:
+    linear-gradient(90deg, #fcee09 0 9px, transparent 9px),
+    linear-gradient(180deg, #fcee09 0 9px, transparent 9px),
+    linear-gradient(270deg, #fcee09 0 9px, transparent 9px),
+    linear-gradient(0deg, #fcee09 0 9px, transparent 9px);
+  background-position:
+    left top,
+    left top,
+    right bottom,
+    right bottom;
+  background-size:
+    12px 2px,
+    2px 12px,
+    12px 2px,
+    2px 12px;
+  background-repeat: no-repeat;
+  border: 1px solid rgba(255, 42, 109, 0.4);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 160, 192, 0.24),
+    0 10px 26px -10px rgba(8, 3, 8, 0.66);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail-sec:hover,
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail-sec:focus-within {
+  background-color: rgba(28, 13, 25, 0.86);
+  border-color: rgba(255, 42, 109, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(252, 238, 9, 0.42),
+    0 0 22px -8px rgba(255, 42, 109, 0.48);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail-head {
+  color: #fcee09;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 42, 109, 0.36);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-rf-row {
+  color: #fff6f9;
+  text-shadow: 0 1px 3px rgba(8, 3, 8, 0.82);
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-rf-row.active,
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-rf-row:hover {
+  color: #fcee09;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-rf-cnt,
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-rail-meta {
+  color: #ff8ab0;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-rf-toggle,
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-rail-kbd-row,
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-mem-host {
+  color: #f0c4d4;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-rail-kbd {
+  color: #fcee09;
+  background: rgba(16, 8, 15, 0.92);
+  border-color: rgba(252, 238, 9, 0.6);
+  border-radius: 1px;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-mem-title,
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-mem-act {
+  color: #fff8fa;
+}
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-rail-health-label,
+:root[data-nt-theme='cyberpunk'] body.nt-body .nt-rail .nt-rail-health-row {
+  color: #ffeef4;
+}
+:root[data-nt-theme='cyberpunk'] .nt-card-host,
+:root[data-nt-theme='cyberpunk'] .nt-count {
+  font-family: var(--font-mono);
+}
+
+/* =========================================================
+   2. 主题 02 · 瑞士纸墨（Swiss Editorial Minimal）
+   视觉世界：包豪斯 / 瑞士国际主义平面印刷美学
+   彻底零圆角 + 黑墨实线框 + 印刷实体硬偏移阴影 + 报刊顶栏 + 国际朱红印标
+   ========================================================= */
+:root[data-nt-theme='swiss'] {
+  --bg: #f3efe6;
+  --panel: #fcfaf5;
+  --ink: #141414;
+  --ink-2: #36342f;
+  --muted: #68635a;
+  --line: #262522;
+  --line-2: #141414;
+  --primary: #d9381e;
+  --primary-2: #141414;
+  --primary-3: #e86b56;
+  --primary-soft: #fce8e3;
+  --accent: #d9381e;
+  --pink: #b91c1c;
+  --grad: linear-gradient(135deg, #d9381e 0%, #b82912 100%);
+  --grad-action: linear-gradient(135deg, #141414 0%, #2c2b28 100%);
+  --grad-brand: linear-gradient(135deg, #141414 0%, #d9381e 100%);
+  --grad-soft: linear-gradient(135deg, #f3efe6 0%, #fce8e3 100%);
+  --danger: #b91c1c;
+  --danger-soft: #fee2e2;
+  --warn: #92400e;
+  --warn-soft: #fef3c7;
+  --ok: #166534;
+  --ok-strong: #14532d;
+  --ok-soft: #dcfce7;
+  --shadow-sm: 2px 2px 0 rgba(20, 20, 20, 0.14);
+  --shadow: 4px 4px 0 rgba(20, 20, 20, 0.16);
+  --shadow-lg: 6px 6px 0 rgba(20, 20, 20, 0.2);
+  --shadow-sticky: 0 2px 0 #141414;
+  --surface-sub: #e7e1d4;
+  --surface-sub-hover: #dcd5c5;
+  --surface-foot: #f3efe6;
+  --field-bg: #ffffff;
+  --toast-bg: #141414;
+  --toast-ink: #fcfaf5;
+  --toast-muted: #b9b2a4;
+  --on-solid: #ffffff;
+  --on-grad: #ffffff;
+  --mark-bg: #fde047;
+  --mark-ink: #141414;
+  --progress-bg: #fcfaf5;
+  --plan-keep-bg: #dcfce7;
+  --fav-bg: #e7e1d4;
+  --hint-line: #141414;
+  --emoji-saturate: 0.85;
+  --sel-bg: #d9381e;
+  --sel-ink: #ffffff;
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius: 0px;
+  --radius-lg: 0px;
+  --radius-pill: 0px;
+  color-scheme: light;
+}
+
+/* 瑞士纸墨 · 内置 1600px 轻量 WebP 暖石拱廊与红黑雕塑壁纸 + 柔纸遮罩与左侧朱红边线 */
+:root[data-nt-theme='swiss'] body.nt-body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  contain: strict;
+  background: #f3efe6 url('../assets/wallpapers/swiss.webp') center / cover no-repeat;
+  transform: translateZ(0);
+}
+:root[data-nt-theme='swiss'] body.nt-body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  contain: strict;
+  background:
+    linear-gradient(to right, #d9381e 0 4px, transparent 4px),
+    radial-gradient(
+      ellipse 84% 78% at 52% 46%,
+      rgba(243, 239, 230, 0.3) 0%,
+      rgba(243, 239, 230, 0.56) 100%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(243, 239, 230, 0.56) 0%,
+      rgba(243, 239, 230, 0.24) 48%,
+      rgba(243, 239, 230, 0.42) 100%
+    );
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-head::after {
+  background: rgba(245, 241, 233, 0.93);
+  border-bottom: 2px solid #141414;
+  border-radius: 0;
+  box-shadow: 0 8px 20px -6px rgba(20, 20, 20, 0.16);
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-brand .brand-icon.brand-logo {
+  background: #141414;
+  color: #fcfaf5;
+  border-radius: 0;
+  box-shadow: 2px 2px 0 #d9381e;
+}
+/* 报刊粗黑报头与稳重浅纸工具按钮 */
+:root[data-nt-theme='swiss'] body.nt-body .nt-top {
+  padding-bottom: 12px;
+  border-bottom: 2px solid #141414;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-brand {
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-panel-group,
+:root[data-nt-theme='swiss'] body.nt-body .nt-view-toggle,
+:root[data-nt-theme='swiss'] body.nt-body .nt-theme-btn {
+  border-radius: 0;
+  border-color: #141414;
+  background: rgba(252, 250, 245, 0.9);
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-search.search-box {
+  border-radius: 0;
+  border: 2px solid #141414;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 4px 4px 0 #141414;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-search.search-box:focus-within {
+  border-color: #d9381e;
+  background: #ffffff;
+  box-shadow: 4px 4px 0 #d9381e;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-tag {
+  border-radius: 0;
+  border: 1px solid #141414;
+  background: rgba(252, 250, 245, 0.9);
+  color: #141414;
+  font-weight: 600;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-tag .cnt {
+  color: #57524a;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-tag:hover {
+  background: #141414;
+  color: #fcfaf5;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-tag:hover .cnt {
+  color: #e7e1d4;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-tag.active {
+  background: #d9381e;
+  border-color: #d9381e;
+  color: #ffffff;
+  box-shadow: 2px 2px 0 #141414;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-tag.active .cnt {
+  color: #ffe4de;
+}
+/* 瑞士卡片：布局隔离 + 彻底直角 + 半透宣纸卡感 + 实体硬投影 */
+:root[data-nt-theme='swiss'] body.nt-body .nt-grid:not(.is-list) .nt-card-wrap {
+  contain: layout style;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-card {
+  border-radius: 0;
+  border: 1.5px solid #141414;
+  background: rgba(252, 250, 245, 0.86);
+  box-shadow: 3px 3px 0 rgba(20, 20, 20, 0.18);
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-fav {
+  border-radius: 0;
+  border: 1px solid #141414;
+  background: #ece6d9;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-tag-chip {
+  border-radius: 0;
+  border: 1px solid rgba(20, 20, 20, 0.35);
+  background: rgba(239, 233, 220, 0.92);
+  color: #262522;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-card-wrap:hover .nt-card,
+:root[data-nt-theme='swiss'] body.nt-body .nt-card-wrap:focus-within .nt-card {
+  transform: translate3d(-3px, -3px, 0);
+  background: rgba(255, 255, 255, 0.96);
+  border-color: #141414;
+  box-shadow: 6px 6px 0 #141414;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-card-wrap:active:not(.editing) .nt-card {
+  transform: translate3d(1px, 1px, 0);
+  box-shadow: 1px 1px 0 #141414;
+  transition-duration: 70ms;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-card-wrap:hover .nt-fav {
+  background: #141414;
+  color: #fcfaf5;
+  transform: scale(1.06);
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-card-wrap.kb-active .nt-card,
+:root[data-nt-theme='swiss'] body.nt-body .nt-card-wrap.kb-active:hover .nt-card {
+  transform: translate(-2px, -2px);
+  background: rgba(255, 248, 246, 0.96);
+  border: 2px solid #d9381e;
+  box-shadow: 5px 5px 0 #d9381e;
+}
+/* 瑞士左右侧栏：稳重暖白纸底 + 高对比深墨字 */
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail-sec {
+  border-radius: 0;
+  background: rgba(252, 250, 245, 0.9);
+  border: 1.5px solid #141414;
+  box-shadow: 3px 3px 0 rgba(20, 20, 20, 0.16);
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail-head {
+  color: #141414;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-bottom: 1px solid #141414;
+  padding-bottom: 6px;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail .nt-rf-row,
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail .nt-mem-title,
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail .nt-mem-act,
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail .nt-rail-health-label,
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail .nt-rail-health-row {
+  color: #141414;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail .nt-rf-cnt,
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail .nt-rail-meta {
+  color: #d9381e;
+  font-weight: 600;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail .nt-rf-toggle,
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail .nt-rail-kbd-row,
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail .nt-mem-host {
+  color: #423f39;
+}
+:root[data-nt-theme='swiss'] body.nt-body .nt-rail .nt-rail-kbd {
+  color: #141414;
+  background: #ede7da;
+  border-color: #141414;
+}
+
+/* =========================================================
+   3. 主题 03 · 像素冒险（Pixel Arcade · Stitch Canvas 16-bit RPG）
+   视觉世界：暮色靛蓝像素星空 × 16-bit 立体浮雕像素边框 × 4px 阶梯硬投影
+   金币黄 × 像素青 × HP 翡翠绿 × 珊瑚红点缀，RPG 对话框选中态与像素光标
+   ========================================================= */
+:root[data-nt-theme='pixel'] {
+  --bg: #13172b;
+  --panel: #1f2747;
+  --ink: #f8f4e8;
+  --ink-2: #d2daf2;
+  --muted: #98a6d4;
+  --line: #3a4778;
+  --line-2: #5668a8;
+  --primary: #ffd23f;
+  --primary-2: #38d9f5;
+  --primary-3: #ffe580;
+  --primary-soft: rgba(255, 210, 63, 0.18);
+  --accent: #38d9f5;
+  --pink: #ff5a6e;
+  --grad: linear-gradient(135deg, #ffd23f 0%, #f59e0b 100%);
+  --grad-action: linear-gradient(135deg, #38d9f5 0%, #0ea5e9 100%);
+  --grad-brand: linear-gradient(135deg, #ffd23f 0%, #38d9f5 100%);
+  --grad-soft: linear-gradient(135deg, rgba(255, 210, 63, 0.18) 0%, rgba(56, 217, 245, 0.16) 100%);
+  --danger: #ff5a6e;
+  --danger-soft: rgba(255, 90, 110, 0.18);
+  --warn: #ffd23f;
+  --warn-soft: rgba(255, 210, 63, 0.18);
+  --ok: #34d379;
+  --ok-strong: #6ee7a8;
+  --ok-soft: rgba(52, 211, 121, 0.18);
+  --shadow-sm: 2px 2px 0 #080a14;
+  --shadow: 4px 4px 0 #080a14;
+  --shadow-lg: 6px 6px 0 #080a14;
+  --shadow-sticky: 0 4px 0 #080a14;
+  --surface-sub: #171d36;
+  --surface-sub-hover: #232c50;
+  --surface-foot: #0d1020;
+  --field-bg: #11162b;
+  --toast-bg: #171d36;
+  --toast-ink: #ffd23f;
+  --toast-muted: #98a6d4;
+  --on-solid: #101426;
+  --on-grad: #101426;
+  --mark-bg: #ffd23f;
+  --mark-ink: #101426;
+  --progress-bg: #1f2747;
+  --plan-keep-bg: rgba(52, 211, 121, 0.18);
+  --fav-bg: #151b33;
+  --hint-line: #5668a8;
+  --emoji-saturate: 1.05;
+  --sel-bg: #ffd23f;
+  --sel-ink: #101426;
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius: 0px;
+  --radius-lg: 0px;
+  --radius-pill: 0px;
+  color-scheme: dark;
+}
+
+/* 像素冒险 · 内置 1600px 轻量 WebP 16-bit 星空高台小镇与星芒海湾壁纸 + 轻透暮色暗角 */
+:root[data-nt-theme='pixel'] body.nt-body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  contain: strict;
+  background: #13172b url('../assets/wallpapers/pixel.webp') center / cover no-repeat;
+  transform: translateZ(0);
+}
+:root[data-nt-theme='pixel'] body.nt-body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  contain: strict;
+  background:
+    radial-gradient(
+      ellipse 86% 80% at 50% 44%,
+      rgba(16, 20, 40, 0.1) 0%,
+      rgba(12, 16, 34, 0.42) 100%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(14, 18, 36, 0.24) 0%,
+      rgba(14, 18, 36, 0.08) 46%,
+      rgba(12, 16, 34, 0.34) 100%
+    );
+}
+/* 像素冒险 · 吸顶悬浮面板（半透立体斜面像素框 + 阶梯硬投影） */
+:root[data-nt-theme='pixel'] body.nt-body .nt-head::after {
+  background: rgba(21, 27, 52, 0.92);
+  border: 2px solid #5668a8;
+  border-top: 0;
+  border-radius: 0;
+  box-shadow:
+    inset 2px 0 0 rgba(255, 255, 255, 0.08),
+    inset -2px -2px 0 rgba(6, 8, 18, 0.48),
+    0 6px 0 #080a14;
+}
+/* 顶栏像素风金边徽章 Logo 与游戏 HUD 控件 */
+:root[data-nt-theme='pixel'] body.nt-body .nt-brand .brand-icon.brand-logo {
+  background: rgba(23, 29, 54, 0.92);
+  color: #ffd23f;
+  border: 2px solid #ffd23f;
+  border-radius: 0;
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 210, 63, 0.22),
+    2px 2px 0 #080a14;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-brand {
+  color: #f8f4e8;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-shadow: 2px 2px 0 #080a14;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-version {
+  border-radius: 0;
+  background: rgba(56, 217, 245, 0.18);
+  border: 2px solid #38d9f5;
+  color: #38d9f5;
+  font-family: var(--font-mono);
+  font-weight: 700;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-panel-group,
+:root[data-nt-theme='pixel'] body.nt-body .nt-view-toggle,
+:root[data-nt-theme='pixel'] body.nt-body .nt-theme-btn {
+  border-radius: 0;
+  border: 2px solid #5668a8;
+  background: rgba(23, 29, 54, 0.86);
+  color: #f8f4e8;
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.1),
+    inset -2px -2px 0 rgba(6, 8, 18, 0.45),
+    2px 2px 0 #080a14;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-view-btn.active {
+  border-radius: 0;
+  background: #ffd23f;
+  color: #101426;
+  font-weight: 700;
+}
+/* 像素风 3px 像素青边框搜索槽 */
+:root[data-nt-theme='pixel'] body.nt-body .nt-search.search-box {
+  border-radius: 0;
+  border: 3px solid #38d9f5;
+  background: rgba(17, 22, 43, 0.84);
+  box-shadow:
+    inset 3px 3px 0 rgba(0, 0, 0, 0.36),
+    4px 4px 0 #080a14;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-search.search-box:focus-within {
+  border-color: #ffd23f;
+  background: rgba(17, 22, 43, 0.92);
+  box-shadow:
+    inset 3px 3px 0 rgba(0, 0, 0, 0.36),
+    4px 4px 0 #080a14,
+    0 0 0 2px rgba(255, 210, 63, 0.28);
+}
+/* 像素标签按钮：半透像素蓝底 + 硬投影 + 金币黄激活态 */
+:root[data-nt-theme='pixel'] body.nt-body .nt-tag {
+  border-radius: 0;
+  border: 2px solid #44538a;
+  background: rgba(28, 36, 68, 0.84);
+  color: #e4eafc;
+  font-weight: 600;
+  box-shadow: 2px 2px 0 #080a14;
+  transition:
+    transform 90ms steps(2, end),
+    border-color 90ms steps(2, end),
+    box-shadow 90ms steps(2, end);
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-tag .cnt {
+  color: #a6b4e0;
+  font-family: var(--font-mono);
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-tag:hover {
+  border-color: #38d9f5;
+  background: rgba(36, 46, 84, 0.92);
+  color: #f8f4e8;
+  transform: translate3d(-1px, -1px, 0);
+  box-shadow: 3px 3px 0 #080a14;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-tag.active {
+  background: #ffd23f;
+  border-color: #ffd23f;
+  color: #101426;
+  font-weight: 800;
+  box-shadow: 4px 4px 0 #080a14;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-tag.active .cnt {
+  color: #4b3800;
+}
+/* 像素风 16-bit 半透立体浮雕卡片 + 街机按键步进手感 + RPG 对话框选中态 */
+:root[data-nt-theme='pixel'] body.nt-body .nt-grid:not(.is-list) .nt-card-wrap {
+  contain: layout style;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-card {
+  position: relative;
+  border-radius: 0;
+  background: rgba(28, 36, 68, 0.8);
+  border: 2px solid #485894;
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.13),
+    inset -2px -2px 0 rgba(6, 8, 18, 0.48),
+    4px 4px 0 #080a14;
+  transition:
+    transform 90ms steps(2, end),
+    box-shadow 90ms steps(2, end),
+    border-color 90ms steps(2, end),
+    background-color 90ms steps(2, end);
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-fav {
+  border-radius: 0;
+  border: 2px solid #5668a8;
+  background: rgba(21, 27, 51, 0.92);
+  box-shadow: 2px 2px 0 #080a14;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-tag-chip {
+  border-radius: 0;
+  border: 1px solid #5668a8;
+  background: rgba(23, 29, 54, 0.88);
+  color: #38d9f5;
+  font-family: var(--font-mono);
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-card-wrap:hover .nt-card,
+:root[data-nt-theme='pixel'] body.nt-body .nt-card-wrap:focus-within .nt-card {
+  background: rgba(39, 49, 88, 0.92);
+  border-color: #38d9f5;
+  transform: translate3d(-2px, -2px, 0);
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.16),
+    inset -2px -2px 0 rgba(6, 8, 18, 0.48),
+    6px 6px 0 #080a14;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-card-wrap:active:not(.editing) .nt-card {
+  transform: translate3d(2px, 2px, 0);
+  box-shadow: 2px 2px 0 #080a14;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-card-wrap:hover .nt-card-title {
+  color: #ffd23f;
+}
+/* 键盘选中态：经典 16-bit RPG 金边羊皮纸双线对话框 + 闪烁金色像素箭头 ▶ */
+:root[data-nt-theme='pixel'] body.nt-body .nt-card-wrap.kb-active .nt-card,
+:root[data-nt-theme='pixel'] body.nt-body .nt-card-wrap.kb-active:hover .nt-card {
+  background: rgba(40, 36, 71, 0.94);
+  border: 3px solid #ffd23f;
+  transform: translate3d(-2px, -2px, 0);
+  box-shadow:
+    inset 0 0 0 2px #101426,
+    inset 0 0 0 4px #fbf3dc,
+    6px 6px 0 #080a14;
+}
+:root[data-nt-theme='pixel']
+  body.nt-body
+  .nt-grid:not(.is-list)
+  .nt-card-wrap.kb-active
+  .nt-card::after {
+  content: '▶';
+  position: absolute;
+  top: 8px;
+  right: 9px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  font-weight: 700;
+  color: #ffd23f;
+  text-shadow: 2px 2px 0 #080a14;
+  pointer-events: none;
+  animation: bm-pixel-blink 0.9s steps(2, start) infinite;
+}
+/* 像素冒险左右侧栏：半透立体像素框 + 暖奶油白高对比文字与 RPG 金色徽章 */
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail-sec {
+  border-radius: 0;
+  background: rgba(26, 33, 62, 0.86);
+  border: 2px solid #485894;
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.12),
+    inset -2px -2px 0 rgba(6, 8, 18, 0.48),
+    4px 4px 0 #080a14;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail-head {
+  color: #ffd23f;
+  font-weight: 700;
+  border-bottom: 2px solid #3a4778;
+  padding-bottom: 6px;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail .nt-rf-row,
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail .nt-mem-title,
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail .nt-mem-act,
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail .nt-rail-health-label,
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail .nt-rail-health-row {
+  color: #f8f4e8;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail .nt-rf-cnt,
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail .nt-rail-meta {
+  color: #38d9f5;
+  font-family: var(--font-mono);
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail .nt-rf-toggle,
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail .nt-rail-kbd-row,
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail .nt-mem-host {
+  color: #c8d3f2;
+}
+:root[data-nt-theme='pixel'] body.nt-body .nt-rail .nt-rail-kbd {
+  border-radius: 0;
+  color: #ffd23f;
+  background: #11162b;
+  border: 2px solid #5668a8;
+  box-shadow: 2px 2px 0 #080a14;
+}
+:root[data-nt-theme='pixel'] .nt-card-host,
+:root[data-nt-theme='pixel'] .nt-count {
+  font-family: var(--font-mono);
+}
+
+/* =========================================================
+   5. 主题 05 · 侘寂暖砂（Warm Linen Zen）
+   视觉世界：和纸禅意书房 × 枯山水同心圆弧线 × 陶土朱印 × 柔软纸感浮雕
+   ========================================================= */
+:root[data-nt-theme='linen'] {
+  --bg: #ede5d8;
+  --panel: #faf6ef;
+  --ink: #2d221b;
+  --ink-2: #54453a;
+  --muted: #7d6d5f;
+  --line: #d7cbb8;
+  --line-2: #bfa98e;
+  --primary: #a84426;
+  --primary-2: #c26444;
+  --primary-3: #d98d73;
+  --primary-soft: #f5e2da;
+  --accent: #b85a3a;
+  --pink: #b45353;
+  --grad: linear-gradient(135deg, #a84426 0%, #8a341b 100%);
+  --grad-action: linear-gradient(135deg, #a84426 0%, #7d2f18 100%);
+  --grad-brand: linear-gradient(135deg, #a84426 0%, #c97351 100%);
+  --grad-soft: linear-gradient(135deg, #f5e2da 0%, #ede5d8 100%);
+  --danger: #b43c3c;
+  --danger-soft: #f9e2e2;
+  --warn: #8c5214;
+  --warn-soft: #f8ebd7;
+  --ok: #3f6a4b;
+  --ok-strong: #2e5238;
+  --ok-soft: #e1efe5;
+  --shadow-sm: 0 3px 10px rgba(82, 60, 40, 0.07);
+  --shadow: 0 10px 26px rgba(82, 60, 40, 0.11);
+  --shadow-lg: 0 20px 48px rgba(82, 60, 40, 0.16);
+  --shadow-sticky: 0 8px 20px -12px rgba(82, 60, 40, 0.25);
+  --surface-sub: #e3d8c7;
+  --surface-sub-hover: #d8cab5;
+  --surface-foot: #f3ece1;
+  --field-bg: #fffdf9;
+  --toast-bg: rgba(45, 34, 27, 0.96);
+  --toast-ink: #faf6ef;
+  --toast-muted: #c7b8a3;
+  --on-solid: #ffffff;
+  --on-grad: #ffffff;
+  --mark-bg: #f6d5a8;
+  --mark-ink: #2d221b;
+  --progress-bg: #faf6ef;
+  --plan-keep-bg: #e1efe5;
+  --fav-bg: #e6dccb;
+  --hint-line: #cbb89d;
+  --emoji-saturate: 0.85;
+  --sel-bg: rgba(168, 68, 38, 0.24);
+  --sel-ink: #2d221b;
+  --radius-xs: 10px;
+  --radius-sm: 14px;
+  --radius: 18px;
+  --radius-lg: 24px;
+  color-scheme: light;
+}
+
+/* 侘寂暖砂 · 内置 1600px 轻量 WebP 京都枯山水庭院壁纸 + 温润和纸薄雾遮罩 */
+:root[data-nt-theme='linen'] body.nt-body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  contain: strict;
+  background: #ede5d8 url('../assets/wallpapers/linen.webp') center / cover no-repeat;
+  transform: translateZ(0);
+}
+:root[data-nt-theme='linen'] body.nt-body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  contain: strict;
+  background:
+    radial-gradient(
+      ellipse 84% 78% at 48% 48%,
+      rgba(242, 234, 222, 0.34) 0%,
+      rgba(237, 229, 216, 0.56) 100%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(242, 234, 222, 0.58) 0%,
+      rgba(242, 234, 222, 0.28) 46%,
+      rgba(237, 229, 216, 0.44) 100%
+    );
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-head::after {
+  background: rgba(244, 237, 226, 0.94);
+  border: 1px solid #d5c6b0;
+  border-top: 0;
+  border-radius: 0 0 18px 18px;
+  box-shadow: 0 12px 26px -10px rgba(82, 60, 40, 0.22);
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-brand .brand-icon.brand-logo {
+  background: #a84426;
+  color: #faf6ef;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(168, 68, 38, 0.32);
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-brand {
+  letter-spacing: 0.06em;
+  text-shadow: 0 1px 8px rgba(250, 246, 239, 0.85);
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-panel-group,
+:root[data-nt-theme='linen'] body.nt-body .nt-view-toggle,
+:root[data-nt-theme='linen'] body.nt-body .nt-theme-btn {
+  border-color: #cfc0a8;
+  background: rgba(251, 247, 240, 0.9);
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-search.search-box {
+  border-radius: 18px;
+  border: 1px solid #cfbda4;
+  background: rgba(255, 253, 249, 0.92);
+  box-shadow:
+    inset 0 2px 4px rgba(120, 92, 66, 0.05),
+    0 8px 24px rgba(82, 60, 40, 0.12);
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-search.search-box:focus-within {
+  border-color: #a84426;
+  background: #fffdf9;
+  box-shadow:
+    0 0 0 4px rgba(168, 68, 38, 0.16),
+    0 8px 24px rgba(82, 60, 40, 0.14);
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-tag {
+  background: rgba(250, 246, 239, 0.9);
+  border-color: #d3c4ad;
+  color: #362920;
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-tag .cnt {
+  color: #7c6959;
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-tag:hover {
+  border-color: #c26444;
+  background: #fffaf2;
+  color: #8a341b;
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-tag.active {
+  background: #a84426;
+  border-color: #a84426;
+  color: #fffaf5;
+  box-shadow: 0 3px 10px rgba(168, 68, 38, 0.28);
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-tag.active .cnt {
+  color: #fde4da;
+}
+/* 侘寂暖砂卡片：布局隔离 + 温润和纸半透质感 + 陶土朱印点亮 */
+:root[data-nt-theme='linen'] body.nt-body .nt-grid:not(.is-list) .nt-card-wrap {
+  contain: layout style;
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-card {
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(255, 253, 249, 0.86) 0%, rgba(247, 241, 230, 0.89) 100%);
+  border: 1px solid rgba(198, 180, 154, 0.72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 4px 14px -4px rgba(82, 60, 40, 0.12);
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-fav {
+  border-radius: 14px;
+  background: #ede4d5;
+  border-color: #d7cbb8;
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-card-wrap:hover .nt-card,
+:root[data-nt-theme='linen'] body.nt-body .nt-card-wrap:focus-within .nt-card {
+  background: rgba(255, 253, 249, 0.96);
+  border-color: #c26444;
+  box-shadow: 0 12px 26px -10px rgba(120, 72, 44, 0.24);
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-card-wrap:hover .nt-card-title {
+  color: #8a341b;
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-card-wrap.kb-active .nt-card,
+:root[data-nt-theme='linen'] body.nt-body .nt-card-wrap.kb-active:hover .nt-card {
+  background: rgba(253, 244, 238, 0.96);
+  border: 1.5px solid #a84426;
+  box-shadow:
+    0 0 0 4px rgba(168, 68, 38, 0.18),
+    0 10px 24px -10px rgba(168, 68, 38, 0.28);
+}
+/* 侘寂暖砂左右侧栏：稳重和纸底衬（清晰托住木檐与枯山水之上全部文字） */
+:root[data-nt-theme='linen'] body.nt-body .nt-rail-sec {
+  border-radius: 18px;
+  background: rgba(250, 246, 239, 0.91);
+  border: 1px solid #d1c2ab;
+  box-shadow: 0 6px 18px -6px rgba(62, 42, 26, 0.14);
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-rail-head {
+  color: #8a341b;
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-rail .nt-rf-row,
+:root[data-nt-theme='linen'] body.nt-body .nt-rail .nt-mem-title,
+:root[data-nt-theme='linen'] body.nt-body .nt-rail .nt-mem-act,
+:root[data-nt-theme='linen'] body.nt-body .nt-rail .nt-rail-health-label,
+:root[data-nt-theme='linen'] body.nt-body .nt-rail .nt-rail-health-row {
+  color: #2b2019;
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-rail .nt-rf-cnt,
+:root[data-nt-theme='linen'] body.nt-body .nt-rail .nt-rail-meta {
+  color: #a84426;
+  font-weight: 600;
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-rail .nt-rf-toggle,
+:root[data-nt-theme='linen'] body.nt-body .nt-rail .nt-rail-kbd-row,
+:root[data-nt-theme='linen'] body.nt-body .nt-rail .nt-mem-host {
+  color: #5b4b3e;
+}
+:root[data-nt-theme='linen'] body.nt-body .nt-rail .nt-rail-kbd {
+  color: #2d221b;
+  background: #ebe2d3;
+  border-color: #cbb89d;
+}
+
+/* =========================================================
+   6. 精简特效 / 极致省电降级（手动开关 + 系统偏好）
+   ========================================================= */
+:root[data-theme-fx='reduced'] body.nt-body::before,
+:root[data-theme-fx='reduced'] body.nt-body::after {
+  display: none !important;
+}
+:root[data-theme-fx='reduced'] body.nt-body .nt-head,
+:root[data-theme-fx='reduced'] body.nt-body .nt-head.is-stuck,
+:root[data-theme-fx='reduced'] body.nt-body .nt-search.search-box {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+:root[data-theme-fx='reduced'] body.nt-body .nt-grid:not(.is-list) .nt-card {
+  clip-path: none !important;
+}
+:root[data-theme-fx='reduced'] body.nt-body .nt-grid:not(.is-list) .nt-card::after {
+  display: none !important;
+}
+:root[data-theme-fx='reduced'] *,
+:root[data-theme-fx='reduced'] *::before,
+:root[data-theme-fx='reduced'] *::after {
+  transition-duration: 0.01ms !important;
+  animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-nt-theme] *,
+  :root[data-nt-theme] *::before,
+  :root[data-nt-theme] *::after {
+    animation: none !important;
+  }
+}
+
+/* =========================================================
+   7. 设置页「可视化主题画廊」与「自定义壁纸」组件样式
+   ========================================================= */
+.theme-gallery-block {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.theme-gallery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.theme-gallery-label {
+  font-size: var(--fs-title);
+  font-weight: 600;
+  color: var(--ink);
+}
+.theme-gallery-hint {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+}
+.theme-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+  gap: var(--space-3);
+}
+.theme-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+.theme-card:hover {
+  border-color: var(--line-2);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+.theme-card:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.theme-card.is-active {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 22%, transparent);
+}
+.theme-card-preview {
+  position: relative;
+  height: 76px;
+  border-radius: var(--radius-xs);
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  overflow: hidden;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.theme-card-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.theme-card-preview-pill {
+  height: 10px;
+  width: 58%;
+  border-radius: var(--radius-pill);
+  opacity: 0.92;
+}
+.theme-card-preview-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+}
+.theme-card-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+.theme-card-preview-tile {
+  height: 28px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+}
+.theme-card-preview-tile.is-sel {
+  border-width: 1.5px;
+}
+/* 4 款高定主题的微缩预览纹理与专属几何感 */
+.theme-card-preview[data-preview='auto'] {
+  background: linear-gradient(125deg, #f3f5f8 0%, #f3f5f8 50%, #0f1117 50%, #0f1117 100%);
+}
+.theme-card-preview[data-preview='cyberpunk'] {
+  background:
+    linear-gradient(180deg, rgba(10, 6, 12, 0.08), rgba(10, 6, 12, 0.2)),
+    url('../assets/wallpapers/cyberpunk.webp') center / cover no-repeat,
+    #0c080d;
+}
+.theme-card-preview[data-preview='cyberpunk'] .theme-card-preview-tile {
+  border-radius: 1px;
+  box-shadow: inset 2px 0 0 #ff2a6d;
+}
+.theme-card-preview[data-preview='cyberpunk'] .theme-card-preview-tile.is-sel {
+  border-color: #fcee09;
+  box-shadow: inset 2.5px 0 0 #fcee09;
+}
+.theme-card-preview[data-preview='swiss'] {
+  background:
+    linear-gradient(to right, #d9381e 0 4px, transparent 4px),
+    linear-gradient(180deg, rgba(243, 239, 230, 0.24), rgba(243, 239, 230, 0.42)),
+    url('../assets/wallpapers/swiss.webp') center / cover no-repeat,
+    #f3efe6;
+  border-radius: 0;
+}
+.theme-card-preview[data-preview='swiss'] .theme-card-preview-tile,
+.theme-card-preview[data-preview='swiss'] .theme-card-preview-pill {
+  border-radius: 0;
+  border-color: #141414;
+  box-shadow: 2px 2px 0 #141414;
+}
+.theme-card-preview[data-preview='pixel'] {
+  background:
+    linear-gradient(180deg, rgba(16, 20, 40, 0.18), rgba(16, 20, 40, 0.38)),
+    url('../assets/wallpapers/pixel.webp') center / cover no-repeat,
+    #13172b;
+  border-radius: 0;
+}
+.theme-card-preview[data-preview='pixel'] .theme-card-preview-tile,
+.theme-card-preview[data-preview='pixel'] .theme-card-preview-pill {
+  border-radius: 0;
+  border-color: #5668a8;
+  box-shadow: 2px 2px 0 #080a14;
+}
+.theme-card-preview[data-preview='pixel'] .theme-card-preview-tile.is-sel {
+  border-color: #ffd23f;
+}
+.theme-card-preview[data-preview='linen'] {
+  background:
+    linear-gradient(180deg, rgba(242, 234, 222, 0.28), rgba(237, 229, 216, 0.44)),
+    url('../assets/wallpapers/linen.webp') center / cover no-repeat,
+    #ede5d8;
+}
+.theme-card-preview[data-preview='linen'] .theme-card-preview-tile {
+  border-radius: 7px;
+}
+.theme-card-preview[data-preview='custom'] {
+  background: linear-gradient(135deg, #1e293b 0%, #3b82f6 52%, #ec4899 100%);
+}
+.theme-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.theme-card-name {
+  font-size: var(--fs-title);
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.theme-card-badge {
+  flex-shrink: 0;
+  font-size: var(--fs-meta);
+  color: var(--primary);
+  background: var(--primary-soft);
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+}
+.theme-card-desc {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.theme-card-swatches {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: auto;
+}
+.theme-card-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(128, 128, 128, 0.3);
+}
+
+/* 自定义背景图控制区 */
+.wp-panel {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px dashed var(--line-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sub);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
+}
+.wp-panel.is-dragover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.wp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.wp-preview-box {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.wp-thumb {
+  width: 88px;
+  height: 52px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--line-2);
+  background-color: var(--panel);
+  background-size: cover;
+  background-position: center;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: var(--fs-meta);
+}
+.wp-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.wp-title {
+  font-size: var(--fs-title);
+  font-weight: 600;
+  color: var(--ink);
+}
+.wp-hint {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+}
+.wp-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.wp-sliders {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line);
+}
+.wp-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wp-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+}
+.wp-slider-row input[type='range'] {
+  width: 100%;
+  accent-color: var(--primary);
+}
+@media (max-width: 640px) {
+  .wp-sliders {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* =========================================================
+   8. 新标签页顶栏 · 快捷主题切换浮层
+   ========================================================= */
+.nt-theme-picker {
+  position: relative;
+}
+.nt-theme-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: var(--panel);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.nt-theme-btn:hover,
+.nt-theme-btn[aria-expanded='true'] {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+.nt-theme-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 268px;
+  padding: var(--space-2);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow-lg);
+  z-index: var(--z-drawer, 80);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.nt-theme-menu[hidden] {
+  display: none !important;
+}
+.nt-theme-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 6px;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  color: var(--muted);
+}
+.nt-theme-menu-more {
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  padding: 0;
+}
+.nt-theme-menu-more:hover {
+  text-decoration: underline;
+}
+.nt-theme-opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+.nt-theme-opt:hover {
+  background: var(--surface-sub);
+}
+.nt-theme-opt[aria-selected='true'] {
+  background: var(--primary-soft);
+  border-color: color-mix(in srgb, var(--primary) 42%, transparent);
+}
+.nt-theme-opt-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.nt-theme-opt-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(128, 128, 128, 0.35);
+}
+.nt-theme-opt-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.nt-theme-opt-name {
+  font-size: var(--fs-title);
+  font-weight: 600;
+  line-height: 1.25;
+}
+.nt-theme-opt-sub {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nt-theme-opt-check {
+  font-size: var(--fs-meta);
+  color: var(--primary);
+  font-weight: 700;
+  opacity: 0;
+}
+.nt-theme-opt[aria-selected='true'] .nt-theme-opt-check {
+  opacity: 1;
+}
+.nt-theme-menu-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px 2px;
+  margin-top: 2px;
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+}
+.nt-theme-fx-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.nt-theme-fx-toggle input {
+  accent-color: var(--primary);
+}

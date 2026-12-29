@@ -19,7 +19,7 @@ export default [
         BMPopupDnd: 'readonly',
         BMPopupModals: 'readonly',
         BMSearchEngine: 'readonly',
-        BMUpdater: 'readonly',
+        BMThemes: 'readonly',
         UI: 'readonly'
       }
     },

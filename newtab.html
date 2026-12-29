@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>书签管家 · 新标签页</title>
     <link rel="stylesheet" href="css/tokens.css" />
+    <link rel="stylesheet" href="css/themes.css" />
     <link rel="stylesheet" href="css/popup.css" />
     <link rel="stylesheet" href="css/newtab.css" />
   </head>
@@ -15,7 +16,19 @@
         <!-- 顶栏：左侧品牌与统计，右侧精简操作区 -->
         <header class="nt-top">
           <div class="nt-brand">
-            <img class="brand-icon" src="icons/icon48.png" alt="" width="22" height="22" />
+            <span class="brand-icon brand-logo" aria-hidden="true">
+              <svg
+                class="ico"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <use href="icons/sprite.svg#i-brand" />
+              </svg>
+            </span>
             <span>书签管家</span>
             <span class="nt-version" id="ntVersion" data-tip="扩展版本号"></span>
             <span class="nt-count" id="ntCount"></span>
@@ -63,6 +76,39 @@
                   <use href="icons/sprite.svg#i-external" />
                 </svg>
               </button>
+            </div>
+            <div class="nt-theme-picker" id="ntThemePicker">
+              <button
+                id="ntThemeBtn"
+                class="nt-theme-btn"
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded="false"
+                aria-controls="ntThemeMenu"
+                data-tip="切换主题风格"
+                aria-label="切换主题风格"
+              >
+                <svg
+                  class="ico ico-sm"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <use href="icons/sprite.svg#i-palette" />
+                </svg>
+                <span>主题</span>
+              </button>
+              <div
+                id="ntThemeMenu"
+                class="nt-theme-menu"
+                role="listbox"
+                aria-label="选择主题风格"
+                hidden
+              ></div>
             </div>
             <div class="nt-view-toggle" role="group" aria-label="视图切换">
               <button
@@ -207,7 +253,7 @@
           <input
             id="ntSearch"
             type="text"
-            placeholder="搜索书签，回车搜索网页"
+            placeholder="搜索书签，回车打开首条，双击回车网页搜索"
             autocomplete="off"
             spellcheck="false"
             tabindex="1"
@@ -216,8 +262,8 @@
           <button
             class="help-dot"
             type="button"
-            data-tip="输入内容实时筛选书签（支持拼音简拼）；回车使用所选引擎搜索网页，Ctrl/⌘+回车打开首条匹配书签；以 #标签名开头可按标签筛选。"
-            aria-label="输入内容实时筛选书签，回车搜索网页，Ctrl或Command加回车打开首条匹配书签；以 #标签名开头可按标签筛选。"
+            data-tip="输入内容实时筛选书签（支持拼音简拼，常用优先）；回车新标签打开首条匹配书签，双击回车使用所选引擎搜索网页；以 #标签名开头可按标签筛选。"
+            aria-label="输入内容实时筛选书签，常用优先，回车新标签打开首条匹配书签，双击回车使用所选引擎搜索网页；以 #标签名开头可按标签筛选。"
           >
             ?
           </button>
@@ -501,6 +547,7 @@
     <script src="js/rules-data.js"></script>
     <script src="js/lib.js"></script>
     <script src="js/ui.js"></script>
+    <script src="js/themes.js"></script>
     <script src="js/analyzer.js"></script>
     <script src="js/newtab.js"></script>
     <script src="js/newtab-search-engine.js"></script>

@@ -5745,6 +5745,9 @@ function applyInitialRoute(attempt) {
 }
 
 function bootstrap() {
+  if (window.BMThemes && typeof window.BMThemes.bindAutoSync === 'function') {
+    window.BMThemes.bindAutoSync('popup');
+  }
   Promise.resolve().then(init).catch(reportFatal);
   applyInitialRoute(0);
 }

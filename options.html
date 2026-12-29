@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>书签管家 · 设置</title>
     <link rel="stylesheet" href="css/tokens.css" />
+    <link rel="stylesheet" href="css/themes.css" />
     <link rel="stylesheet" href="css/popup.css" />
   </head>
   <body class="opt-body">
@@ -440,11 +441,33 @@
               <div class="form-row">
                 <label>页面配色</label>
                 <select id="setNtTheme">
-                  <option value="auto">跟随系统（默认）</option>
-                  <option value="light">始终浅色</option>
-                  <option value="dark">始终深色</option>
-                  <option value="custom">自定义背景色…</option>
+                  <optgroup label="基础模式">
+                    <option value="auto">跟随系统（默认）</option>
+                    <option value="light">晴空浅色</option>
+                    <option value="dark">深邃暗夜</option>
+                    <option value="custom">自定义背景色…</option>
+                  </optgroup>
+                  <optgroup label="设计感主题">
+                    <option value="cyberpunk">赛博夜城 · Cyberpunk</option>
+                    <option value="swiss">瑞士纸墨 · Swiss Minimal</option>
+                    <option value="pixel">像素冒险 · Pixel Arcade</option>
+                    <option value="linen">侘寂暖砂 · Warm Linen</option>
+                  </optgroup>
                 </select>
+              </div>
+              <div class="theme-gallery-block">
+                <div class="theme-gallery-head">
+                  <span class="theme-gallery-label">主题画廊</span>
+                  <span class="theme-gallery-hint"
+                    >含专属色板、背景纹理、选中态与微特效 · 点击即刻生效</span
+                  >
+                </div>
+                <div
+                  id="ntThemeGallery"
+                  class="theme-gallery"
+                  role="radiogroup"
+                  aria-label="可视化主题画廊"
+                ></div>
               </div>
               <div class="form-row form-row-wide" id="ntBgRow" hidden>
                 <label>背景颜色</label>
@@ -462,6 +485,74 @@
                     重置默认色
                   </button>
                 </div>
+              </div>
+              <div class="wp-panel" id="ntWallpaperPanel">
+                <div class="wp-row">
+                  <div class="wp-preview-box">
+                    <div id="ntWpThumb" class="wp-thumb" aria-hidden="true">未设置</div>
+                    <div class="wp-info">
+                      <span class="wp-title">自定义背景图（新标签页）</span>
+                      <span id="ntWpHint" class="wp-hint"
+                        >本地自动压缩为轻量 WebP，离线秒开不占性能</span
+                      >
+                    </div>
+                  </div>
+                  <div class="wp-actions">
+                    <input type="file" id="ntWpFile" accept="image/*" class="sr-file-input" />
+                    <button id="ntWpPickBtn" type="button" class="btn ghost small">
+                      选择图片…
+                    </button>
+                    <button id="ntWpClearBtn" type="button" class="btn ghost small" hidden>
+                      移除背景图
+                    </button>
+                  </div>
+                </div>
+                <label class="switch-row">
+                  <input type="checkbox" id="setNtWallpaperEnabled" />
+                  <span>启用自定义背景图（叠加在当前主题的独立静态层上）</span>
+                </label>
+                <div class="wp-sliders" id="ntWpSliders" hidden>
+                  <label class="wp-slider-row">
+                    <span class="wp-slider-head">
+                      <span>遮罩暗度（保障卡片与文字清晰度）</span>
+                      <strong id="ntWpDimVal">35%</strong>
+                    </span>
+                    <input
+                      type="range"
+                      id="setNtWallpaperDim"
+                      min="0"
+                      max="80"
+                      step="5"
+                      value="35"
+                    />
+                  </label>
+                  <label class="wp-slider-row">
+                    <span class="wp-slider-head">
+                      <span>背景柔化（0 为零额外模糊开销）</span>
+                      <strong id="ntWpBlurVal">0px</strong>
+                    </span>
+                    <input
+                      type="range"
+                      id="setNtWallpaperBlur"
+                      min="0"
+                      max="12"
+                      step="1"
+                      value="0"
+                    />
+                  </label>
+                </div>
+              </div>
+              <div class="form-row form-row-wide">
+                <label class="switch-row">
+                  <input type="checkbox" id="setNtSyncPages" checked />
+                  <span>将所选主题同步应用到侧边栏与设置页</span>
+                </label>
+              </div>
+              <div class="form-row form-row-wide">
+                <label class="switch-row">
+                  <input type="checkbox" id="setNtReducedFx" />
+                  <span>精简特效与背景纹理（低开销 / 极致省电模式）</span>
+                </label>
               </div>
               <div class="form-row form-row-wide">
                 <label class="switch-row">
@@ -824,6 +915,7 @@
     <script defer src="js/rules-data.js"></script>
     <script defer src="js/lib.js"></script>
     <script defer src="js/ui.js"></script>
+    <script defer src="js/themes.js"></script>
     <script defer src="js/updater.js"></script>
     <script defer src="js/options.js"></script>
   </body>

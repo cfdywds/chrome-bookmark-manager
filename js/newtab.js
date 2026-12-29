@@ -33,6 +33,7 @@
   let snapshotShownCount = 0;
   let snapshotSaveTimer = null;
   let lastAppearanceRaw = null;
+  let currentWallpaperDataUrl = '';
   const pendingHidden = new Map();
   const pendingDeletes = new Set();
   const completedDeletes = new Set();
@@ -228,17 +229,29 @@
       document.body.classList.toggle('nt-rails-disabled', raw.rails === false);
     }
     const width = NT_WIDTHS.indexOf(raw.width) >= 0 ? raw.width : '1080';
-    const theme = ['auto', 'light', 'dark', 'custom'].indexOf(raw.theme) >= 0 ? raw.theme : 'auto';
-    const bg = /^#[0-9a-fA-F]{6}$/.test(String(raw.bg || ''))
-      ? String(raw.bg).toLowerCase()
-      : NT_DEFAULT_BG;
     const root = document.documentElement;
 
     // 1) 内容区宽度
     root.style.setProperty('--nt-maxw', width === 'auto' ? 'none' : width + 'px');
     if (typeof scheduleRailsLayout === 'function') scheduleRailsLayout();
 
-    // 2) 主题：先摘除旧标记与旧自定义底色，再按主题设置（变量由 CSS 维护）
+    // 2) 主题、特效与自定义壁纸：优先交由统一主题引擎 BMThemes 处理，缺失时走内置降级
+    if (window.BMThemes && typeof window.BMThemes.apply === 'function') {
+      window.BMThemes.apply(raw, {
+        page: 'newtab',
+        root,
+        doc: document,
+        wallpaperDataUrl: typeof currentWallpaperDataUrl === 'string' ? currentWallpaperDataUrl : ''
+      });
+      if (typeof syncThemeQuickMenu === 'function') syncThemeQuickMenu();
+      return false;
+    }
+
+    const theme = ['auto', 'light', 'dark', 'custom'].indexOf(raw.theme) >= 0 ? raw.theme : 'auto';
+    const bg = /^#[0-9a-fA-F]{6}$/.test(String(raw.bg || ''))
+      ? String(raw.bg).toLowerCase()
+      : NT_DEFAULT_BG;
+
     root.removeAttribute('data-nt-theme');
     root.style.removeProperty('--bg');
     if (theme === 'auto') return false; // 交给 @media (prefers-color-scheme)
@@ -2448,6 +2461,135 @@
     }
   }
 
+  // ---- 顶栏快捷主题浮层 ----
+  let themeMenuOpen = false;
+  let releaseThemeEsc = null;
+
+  function currentThemeId() {
+    if (window.BMThemes && lastAppearanceRaw) {
+      return window.BMThemes.normalizeAppearance(lastAppearanceRaw).theme;
+    }
+    return (lastAppearanceRaw && lastAppearanceRaw.theme) || 'auto';
+  }
+
+  function renderThemeQuickMenu() {
+    const menu = $('#ntThemeMenu');
+    if (!menu || !window.BMThemes) return;
+    const cur = currentThemeId();
+    const norm = window.BMThemes.normalizeAppearance(lastAppearanceRaw);
+    const quickIds = ['auto', 'light', 'dark', 'cyberpunk', 'swiss', 'pixel', 'linen'];
+    const itemsHtml = quickIds
+      .map(id => {
+        const preset = window.BMThemes.getPreset(id);
+        const selected = cur === preset.id;
+        const dots = (preset.swatches || [])
+          .slice(0, 3)
+          .map(c => `<span class="nt-theme-opt-dot" style="background:${esc(c)}"></span>`)
+          .join('');
+        return (
+          `<button type="button" class="nt-theme-opt" role="option" data-theme-id="${esc(preset.id)}" aria-selected="${selected ? 'true' : 'false'}">` +
+          `<span class="nt-theme-opt-dots" aria-hidden="true">${dots}</span>` +
+          `<span class="nt-theme-opt-text">` +
+          `<span class="nt-theme-opt-name">${esc(preset.name)}</span>` +
+          `<span class="nt-theme-opt-sub">${esc(preset.enName)}</span>` +
+          `</span>` +
+          `<span class="nt-theme-opt-check" aria-hidden="true">✓</span>` +
+          `</button>`
+        );
+      })
+      .join('');
+    menu.innerHTML =
+      `<div class="nt-theme-menu-head"><span>主题风格</span>` +
+      `<button type="button" class="nt-theme-menu-more" id="ntThemeOpenOptions">壁纸与更多…</button></div>` +
+      itemsHtml +
+      `<div class="nt-theme-menu-foot">` +
+      `<label class="nt-theme-fx-toggle"><input type="checkbox" id="ntQuickReducedFx" ${norm.reducedFx ? 'checked' : ''} /><span>精简特效（省电）</span></label>` +
+      `</div>`;
+  }
+
+  function syncThemeQuickMenu() {
+    if (!themeMenuOpen) return;
+    renderThemeQuickMenu();
+  }
+
+  function closeThemeQuickMenu() {
+    const btn = $('#ntThemeBtn');
+    const menu = $('#ntThemeMenu');
+    themeMenuOpen = false;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    if (menu) menu.hidden = true;
+    if (releaseThemeEsc) {
+      releaseThemeEsc();
+      releaseThemeEsc = null;
+    }
+  }
+
+  function openThemeQuickMenu() {
+    const btn = $('#ntThemeBtn');
+    const menu = $('#ntThemeMenu');
+    if (!btn || !menu || !window.BMThemes) return;
+    renderThemeQuickMenu();
+    themeMenuOpen = true;
+    btn.setAttribute('aria-expanded', 'true');
+    menu.hidden = false;
+    if (window.UI && typeof UI.onEscape === 'function') {
+      releaseThemeEsc = UI.onEscape(() => {
+        if (!themeMenuOpen) return false;
+        closeThemeQuickMenu();
+        btn.focus();
+      });
+    }
+  }
+
+  async function patchAppearance(patch) {
+    const base = Object.assign({}, lastAppearanceRaw || {});
+    const next = Object.assign(base, patch);
+    applyAppearance(next);
+    try {
+      await chrome.storage.local.set({ [NT_APPEARANCE_KEY]: next });
+    } catch (e) {
+      /* 存储受限时保持内存态 */
+    }
+  }
+
+  function bindThemeQuickPicker() {
+    const picker = $('#ntThemePicker');
+    const btn = $('#ntThemeBtn');
+    const menu = $('#ntThemeMenu');
+    if (!picker || !btn || !menu || !window.BMThemes) return;
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      if (themeMenuOpen) closeThemeQuickMenu();
+      else openThemeQuickMenu();
+    });
+    menu.addEventListener('click', e => {
+      const moreBtn = e.target.closest('#ntThemeOpenOptions');
+      if (moreBtn) {
+        closeThemeQuickMenu();
+        if (chrome.runtime && typeof chrome.runtime.openOptionsPage === 'function') {
+          chrome.runtime.openOptionsPage();
+        } else {
+          window.open('options.html#opt-appearance', '_blank', 'noopener');
+        }
+        return;
+      }
+      const opt = e.target.closest('.nt-theme-opt[data-theme-id]');
+      if (!opt) return;
+      const id = opt.getAttribute('data-theme-id');
+      if (!id) return;
+      void patchAppearance({ theme: id });
+      closeThemeQuickMenu();
+    });
+    menu.addEventListener('change', e => {
+      if (e.target && e.target.id === 'ntQuickReducedFx') {
+        void patchAppearance({ reducedFx: Boolean(e.target.checked) });
+      }
+    });
+    document.addEventListener('click', e => {
+      if (themeMenuOpen && !picker.contains(e.target)) closeThemeQuickMenu();
+    });
+  }
+
   // 实时同步：侧边栏里隐藏/打标/收敛标签后，已打开的 New Tab 自动刷新（防抖 300ms）
   let syncTimer = null;
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -2456,9 +2598,34 @@
     if (changes[NT_APPEARANCE_KEY]) {
       applyAppearance(changes[NT_APPEARANCE_KEY].newValue);
     }
+    // 自定义壁纸变化 → 即时更新固定壁纸层
+    const wpKey = (window.BMThemes && window.BMThemes.WALLPAPER_STORAGE_KEY) || 'bmThemeWallpaper';
+    if (changes[wpKey]) {
+      const val = changes[wpKey].newValue;
+      currentWallpaperDataUrl = typeof val === 'string' && val.startsWith('data:image/') ? val : '';
+      applyAppearance(lastAppearanceRaw || {});
+    }
     // 视图模式在其它标签页切换时跟随（不重复写回 storage）
     if (changes[NT_VIEW_KEY]) {
       setView(changes[NT_VIEW_KEY].newValue, { persist: false });
+    }
+    // 书签使用频率在其它标签页更新时，原地同步内存中的常用度字段
+    if (changes.bmBookmarkUsage && window.BM) {
+      window.BM.invalidateBookmarkUsage && window.BM.invalidateBookmarkUsage();
+      if (DATA && Array.isArray(DATA.items) && window.BM.loadBookmarkUsage) {
+        window.BM.loadBookmarkUsage()
+          .then(() => {
+            if (!DATA || !Array.isArray(DATA.items)) return;
+            for (let i = 0; i < DATA.items.length; i++) {
+              const it = DATA.items[i];
+              const usage = window.BM.getBookmarkUsage ? window.BM.getBookmarkUsage(it) : null;
+              it.useCount = (usage && usage.count) || 0;
+              it.lastUsed = Math.max((usage && usage.lastUsed) || 0, it.dateLastUsed || 0);
+            }
+            if (search.trim()) renderPreservingScroll();
+          })
+          .catch(() => {});
+      }
     }
     const keys = ['bmTags', 'bmHiddenIds', 'bmHiddenUrls', 'bmFixedTags', 'bmTagRules'];
     if (!keys.some(k => changes[k])) return;
@@ -2505,14 +2672,18 @@
     // 第一毫秒即同步恢复本地首屏快照，绕过异步 storage / getTree 等待（0 骨架等待）
     restoreInstantSnapshot();
     computeRailsVisibility();
+    const wpKey = (window.BMThemes && window.BMThemes.WALLPAPER_STORAGE_KEY) || 'bmThemeWallpaper';
     const appearanceTask = chrome.storage.local
-      .get([NT_APPEARANCE_KEY, NT_VIEW_KEY])
+      .get([NT_APPEARANCE_KEY, NT_VIEW_KEY, wpKey])
       .catch(() => ({}));
     const analyzeTask = window.BMAnalyzer.analyze({ light: true });
     analyzeTask.catch(() => {});
     // 先校验外观配置（关闭接管时立刻跳走并清理快照）
     try {
       const r = await appearanceTask;
+      const wpVal = r && r[wpKey];
+      currentWallpaperDataUrl =
+        typeof wpVal === 'string' && wpVal.startsWith('data:image/') ? wpVal : '';
       if (applyAppearance(r[NT_APPEARANCE_KEY])) return;
       setView(r[NT_VIEW_KEY], { persist: false, rerender: false });
     } catch (e) {
