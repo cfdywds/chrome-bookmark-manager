@@ -187,6 +187,7 @@ const deferredNativeSyncAutoTags = new Map();
 // 用实际写入值消费一次事件，避免接收端把远端内容重新写成自己的新版本。
 const nativeSyncIgnoredTagValues = new Set();
 const nativeSyncIgnoredConfigValues = new Set();
+const nativeSyncIgnoredHiddenValues = new Set();
 let nativeBookmarkImportInProgress = false;
 let nativeBookmarkImportEnded = false;
 let nativeImportCreatedInFlight = 0;
@@ -566,6 +567,30 @@ function consumeIgnoredNativeConfigChange(changes) {
   });
   if (!nativeSyncIgnoredConfigValues.has(signature)) return false;
   nativeSyncIgnoredConfigValues.delete(signature);
+  return true;
+}
+
+function normalizeNativeHiddenSignature(ids, urls) {
+  return nativeStableJson({
+    ids: Array.isArray(ids) ? [...new Set(ids.map(String))].sort() : null,
+    urls: Array.isArray(urls)
+      ? [...new Set(urls.map(item => String(item || '').toLowerCase()).filter(Boolean))].sort()
+      : null
+  });
+}
+
+function ignoreNativeHiddenChange(ids, urls) {
+  nativeSyncIgnoredHiddenValues.add(normalizeNativeHiddenSignature(ids, urls));
+}
+
+function consumeIgnoredNativeHiddenChange(changes) {
+  if (!changes[HIDDEN_KEY] && !changes[HIDDEN_URLS_KEY]) return false;
+  const signature = normalizeNativeHiddenSignature(
+    changes[HIDDEN_KEY] ? changes[HIDDEN_KEY].newValue : null,
+    changes[HIDDEN_URLS_KEY] ? changes[HIDDEN_URLS_KEY].newValue : null
+  );
+  if (!nativeSyncIgnoredHiddenValues.has(signature)) return false;
+  nativeSyncIgnoredHiddenValues.delete(signature);
   return true;
 }
 
@@ -1250,6 +1275,7 @@ async function applyNativeSyncData(
   const nextTags = { ...tags };
   const nextHiddenIds = new Set(hiddenIds);
   const nextHiddenUrls = new Set(hiddenUrls);
+  const hydratedHiddenRecords = new Map();
   let tagsChanged = false;
   let hiddenChanged = false;
   const bookmarks = collectNativeUserBookmarks(source, []);
@@ -1280,6 +1306,7 @@ async function applyNativeSyncData(
           nextHiddenUrls.add(key);
           hiddenChanged = true;
         }
+        if (key) hydratedHiddenRecords.set(key, record);
       } else if (
         (nextHiddenIds.has(id) || (key && nextHiddenUrls.has(key))) &&
         canApplyRemoteUnhide(record, localRecords[key])
@@ -1287,6 +1314,7 @@ async function applyNativeSyncData(
         nextHiddenIds.delete(id);
         if (key) nextHiddenUrls.delete(key);
         hiddenChanged = true;
+        if (key) hydratedHiddenRecords.set(key, record);
       }
     }
   });
@@ -1317,6 +1345,27 @@ async function applyNativeSyncData(
       !Object.prototype.hasOwnProperty.call(updates, HIDDEN_URLS_KEY)
     )
       hiddenChanged = false;
+  }
+  if (hydratedHiddenRecords.size) {
+    // 将实际生效的远端隐藏记录（保留其远端 revision）同步落入本机 records，
+    // 使后续其他设备的取消隐藏能通过 canApplyRemoteUnhide 校验，同时避免回声写回本机新 revision。
+    const nextLocalRecords = { ...localRecords };
+    let localRecordsChanged = false;
+    const finalHiddenSets = { ids: nextHiddenIds, urls: nextHiddenUrls };
+    hydratedHiddenRecords.forEach((record, key) => {
+      if (nativeRecordHiddenForUrl(bookmarks, finalHiddenSets, key) !== record.hidden) return;
+      const existing = nextLocalRecords[key];
+      const cmp = existing ? compareNativeRevision(record.revision, existing.revision) : 1;
+      if (!existing || cmp > 0 || (cmp === 0 && typeof existing.hidden !== 'boolean')) {
+        nextLocalRecords[key] = {
+          tags: normalizeNativeTags(record.tags),
+          hidden: record.hidden,
+          revision: nativeRevision(record.revision)
+        };
+        localRecordsChanged = true;
+      }
+    });
+    if (localRecordsChanged) updates[NATIVE_SYNC_RECORDS_KEY] = nextLocalRecords;
   }
   let configChanged = false;
   if (data.config) {
@@ -1389,6 +1438,7 @@ async function applyNativeSyncData(
   }
   if (Object.keys(updates).length) {
     if (tagsChanged) ignoreNativeTagChange(nextTags);
+    if (hiddenChanged) ignoreNativeHiddenChange(updates[HIDDEN_KEY], updates[HIDDEN_URLS_KEY]);
     if (configChanged)
       ignoreNativeConfigChange({
         fixedTags: data.config.fixedTags,
@@ -2377,7 +2427,10 @@ if (chrome.storage && chrome.storage.onChanged) {
         console.warn('[书签管家] 原生标签同步写入失败', error);
       });
     }
-    if (changes[HIDDEN_KEY] || changes[HIDDEN_URLS_KEY]) {
+    if (
+      (changes[HIDDEN_KEY] || changes[HIDDEN_URLS_KEY]) &&
+      !consumeIgnoredNativeHiddenChange(changes)
+    ) {
       nativeQueue(() =>
         recordNativeHiddenChanges(api, changes[HIDDEN_KEY], changes[HIDDEN_URLS_KEY])
       ).catch(error => {

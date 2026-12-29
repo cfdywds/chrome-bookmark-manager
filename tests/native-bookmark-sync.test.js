@@ -984,6 +984,9 @@ describe('原生书签标签同步', () => {
         () => expect(target.localData.bmTags).toEqual({ target: ['工作'] }),
         { timeout: 5000 }
       );
+      // 等待延后打标批处理计时器（200ms）落完，既验证不会覆盖远端标签，也避免计时器泄漏到后续测试。
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(target.localData.bmTags).toEqual({ target: ['工作'] });
     } finally {
       if (previousChrome === undefined) delete globalThis.chrome;
       else globalThis.chrome = previousChrome;
@@ -2828,12 +2831,16 @@ describe('原生书签标签同步', () => {
       source.tree[0].children[0].children[0].id = 'drifted-id';
       source.localData.bmHiddenIds = [];
 
+      const initialFingerprint = nativeHeadFingerprint(source.tree);
       // 仅移除 bmHiddenUrls 中的 URL 键，应由 storage.onChanged 精确驱动同步写入 hidden: false
       await source.chrome.storage.local.set({ bmHiddenUrls: [] });
       await vi.waitFor(
         () => expect(source.localData.bmNativeTagSyncRecords['drift.example/page'].hidden).toBe(false),
         { timeout: 5000 }
       );
+      // 等待 storage.onChanged 队列中的 publishNativeSync 把新分片与提交头写完后再复制到对端
+      await source.send({ type: 'bmNativeTagSync', action: 'hydrate' });
+      expect(nativeHeadFingerprint(source.tree)).not.toBe(initialFingerprint);
 
       // 原地更新对端本地书签树中的同步目录，模拟 Chrome Sync 推送新同步分片到达对端
       target.tree[0].children[1].children = clone(source.tree[0].children[1].children);
@@ -2905,11 +2912,15 @@ describe('原生书签标签同步', () => {
 
     try {
       await source.send({ type: 'bmNativeTagSync', action: 'setEnabled', enabled: true });
+      const initialFingerprint = nativeHeadFingerprint(source.tree);
       await source.chrome.storage.local.set({ bmHiddenIds: [], bmHiddenUrls: [] });
       await vi.waitFor(
         () => expect(source.localData.bmNativeTagSyncRecords['drift-unhide.example/page'].hidden).toBe(false),
         { timeout: 5000 }
       );
+      // 等待 storage.onChanged 队列中的 publishNativeSync 把新分片与提交头写完后再复制到对端
+      await source.send({ type: 'bmNativeTagSync', action: 'hydrate' });
+      expect(nativeHeadFingerprint(source.tree)).not.toBe(initialFingerprint);
 
       // 目标设备曾同步过 hidden=true，随后经历书签 ID 漂移且丢失了 bmHiddenIds，仅剩 URL 键维持隐藏
       const target = createHarness(clone(source.tree), {
